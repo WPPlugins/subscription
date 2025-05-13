@@ -40,12 +40,12 @@ class Cart {
 	 *
 	 * @return bool
 	 */
-	public function add_to_cart_validation( $passed, $product_id ) {
+	public function add_to_cart_validation( bool $passed, int $product_id ): bool {
 		$cart_items   = WC()->cart->cart_contents;
 		$error_notice = null;
 		$failed       = false;
-		$product      = wc_get_product( $product_id );
-		$enabled      = $product->get_meta( '_subscrpt_enabled' );
+		$product      = sdevs_get_subscription_product( $product_id );
+		$enabled      = $product->is_enabled();
 		foreach ( $cart_items as $key => $cart_item ) {
 			if ( isset( $cart_item['subscription'] ) ) {
 				if ( $enabled ) {
@@ -55,13 +55,14 @@ class Cart {
 				}
 				$failed = true;
 			} elseif ( $enabled ) {
-					$failed       = true;
-					$error_notice = __( 'Your cart isn\'t empty !!', 'sdevs_subscrpt' );
+				$failed       = true;
+				$error_notice = __( 'Your cart isn\'t empty !!', 'sdevs_subscrpt' );
 			}
 		}
 
 		if ( $failed ) {
 			wc_add_notice( $error_notice, 'error' );
+
 			return false;
 		}
 
@@ -86,12 +87,14 @@ class Cart {
 	 * @return float
 	 */
 	public function set_prices_for_calculation( $price, $product ) {
-		if ( $product->get_meta( '_subscrpt_enabled' ) && $product->is_type( 'simple' ) ) {
+		$product = sdevs_get_subscription_product( $product );
+		if ( $product->is_enabled() && $product->is_type( 'simple' ) ) {
 			$trial_time_per = $product->get_meta( '_subscrpt_trial_timing_per' );
 			if ( ! empty( $trial_time_per ) && $trial_time_per > 0 && Helper::check_trial( $product->get_id() ) ) {
 				return 0;
 			}
 		}
+
 		return $price;
 	}
 
@@ -145,15 +148,10 @@ class Cart {
 				 * @var \WC_Product $product
 				 */
 				$product = $value['data'];
+				$product = sdevs_get_subscription_product( $product );
 				if ( isset( $value['subscription'] ) ) {
 					if ( $product->is_type( 'simple' ) ) {
-						$product_trial_per = $product->get_meta( '_subscrpt_trial_timing_per' );
-						$trial             = null;
-						if ( Helper::check_trial( $product->get_id() ) ) {
-							$trial = ( $product_trial_per ? $product_trial_per . ' ' . Helper::get_typos( $product_trial_per ?? 1, $product->get_meta( '_subscrpt_trial_timing_option' ) )
-							: null );
-						}
-						if ( Helper::get_typos( 1, $product->get_meta( '_subscrpt_timing_option' ) ) !== $value['subscription']['type'] || $trial !== $value['subscription']['trial'] ) {
+						if ( Helper::get_typos( 1, $product->get_meta( '_subscrpt_timing_option' ) ) !== $value['subscription']['type'] || $product->get_trial() !== $value['subscription']['trial'] ) {
 							// remove the item.
 							wc_add_notice( __( 'An item which is no longer available was removed from your cart.', 'sdevs_subscrpt' ), 'error' );
 							WC()->cart->remove_cart_item( $key );
@@ -272,6 +270,7 @@ class Cart {
 				}
 			}
 		}
+
 		return $recurrings;
 	}
 
@@ -346,27 +345,24 @@ class Cart {
 	 *
 	 * @return array
 	 */
-	public function add_to_cart_item_data( $cart_item_data, $product_id ) {
-		$product = wc_get_product( $product_id );
+	public function add_to_cart_item_data( array $cart_item_data, int $product_id ): array {
+		$product = sdevs_get_subscription_product( $product_id );
 		if ( ! $product->is_type( 'simple' ) ) {
 			return $cart_item_data;
 		}
-		$enabled = $product->get_meta( '_subscrpt_enabled' );
-		if ( $enabled ) :
-			$price_type                 = $product->get_meta( '_subscrpt_timing_option' );
-			$type                       = Helper::get_typos( 1, $price_type );
+		if ( $product->is_enabled() ) :
 			$subscription_data          = array();
 			$subscription_data['time']  = null;
-			$subscription_data['type']  = $type;
+			$subscription_data['type']  = $product->get_timing_option();
 			$subscription_data['trial'] = null;
-			$trial_timing_per           = $product->get_meta( '_subscrpt_trial_timing_per' );
-			if ( $trial_timing_per && Helper::check_trial( $product->get_id() ) ) {
-				$subscription_data['trial'] = $trial_timing_per . ' ' . Helper::get_typos( $trial_timing_per, $product->get_meta( '_subscrpt_trial_timing_option' ) );
+			if ( $product->has_trial() ) {
+				$subscription_data['trial'] = $product->get_trial();
 			}
 			$subscription_data['signup_fee'] = null;
 			$subscription_data['per_cost']   = $product->get_price();
 			$cart_item_data['subscription']  = apply_filters( 'subscrpt_block_simple_cart_item_data', $subscription_data, $product, $cart_item_data );
 		endif;
+
 		return $cart_item_data;
 	}
 
@@ -392,26 +388,16 @@ class Cart {
 	 * @return string
 	 */
 	public function change_price_cart_html( $price, $cart_item ) {
-		$product = wc_get_product( $cart_item['product_id'] );
+		$product = sdevs_get_subscription_product( $cart_item['product_id'] );
 		if ( ! $product->is_type( 'simple' ) ) {
 			return $price;
 		}
 
-		$enabled = $product->get_meta( '_subscrpt_enabled' );
-		if ( $enabled ) :
-			$has_trial       = Helper::check_trial( $product->get_id() );
-			$trial           = null;
-			$meta_trial_time = $product->get_meta( '_subscrpt_trial_timing_per' );
-			if ( ! empty( $meta_trial_time ) && $meta_trial_time > 0 && $has_trial ) {
-				$trial = '<br/><small> + Get ' . $meta_trial_time . ' ' . Helper::get_typos( $meta_trial_time, $product->get_meta( '_subscrpt_trial_timing_option' ) ) . ' free trial!</small>';
-			}
-			$timing_option = $product->get_meta( '_subscrpt_timing_option' );
-			$type          = Helper::get_typos( 1, $timing_option );
+		if ( $product->is_enabled() ) {
+			return $product->get_price_html();
+		}
 
-			return apply_filters( 'subscrpt_simple_price_html', ( $price . '/ ' . $type . $trial ), $product, $price, $timing_option, $trial );
-		else :
-			return $price;
-		endif;
+		return $price;
 	}
 
 	/**
@@ -430,14 +416,15 @@ class Cart {
 			<th><?php esc_html_e( 'Recurring totals', 'sdevs_subscrpt' ); ?></th>
 			<td data-title="<?php esc_attr_e( 'Recurring totals', 'sdevs_subscrpt' ); ?>">
 				<?php foreach ( $recurrs as $recurr ) : ?>
-						<p>
-							<span><?php echo wp_kses_post( $recurr['price_html'] ); ?></span><br />
-							<small><?php echo esc_html_e( ( $recurr['trial_status'] ? 'First billing on' : 'Next billing on' ), 'sdevs_subscrpt' ); ?>: <?php echo esc_html( $recurr['trial_status'] ? $recurr['start_date'] : $recurr['next_date'] ); ?></small>
-							<?php if ( 'yes' === $recurr['can_user_cancel'] ) : ?>
-								<br>
-								<small><?php echo esc_html_e( 'You can cancel subscription at any time!', 'sdevs_subscrpt' ); ?></small>
-							<?php endif; ?>
-						</p>
+					<p>
+						<span><?php echo wp_kses_post( $recurr['price_html'] ); ?></span><br />
+						<small><?php esc_html_e( ( $recurr['trial_status'] ? 'First billing on' : 'Next billing on' ), 'sdevs_subscrpt' ); ?>
+							: <?php echo esc_html( $recurr['trial_status'] ? $recurr['start_date'] : $recurr['next_date'] ); ?></small>
+						<?php if ( 'yes' === $recurr['can_user_cancel'] ) : ?>
+							<br>
+							<small><?php esc_html_e( 'You can cancel subscription at any time!', 'sdevs_subscrpt' ); ?></small>
+						<?php endif; ?>
+					</p>
 				<?php endforeach; ?>
 			</td>
 		</tr>
@@ -457,6 +444,7 @@ class Cart {
 		if ( $expired ) {
 			$cart_item_data['renew_subscrpt'] = true;
 		}
+
 		return $cart_item_data;
 	}
 }

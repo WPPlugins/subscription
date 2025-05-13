@@ -11,7 +11,7 @@
  * @var stdClass $status
  * @var array $action_buttons
  *
- * This template can be overridden by copying it to yourtheme/subscription/myaccount/single.php
+ * This template can be overridden by copying it to <your_theme>/subscription/myaccount/single.php
  *
  * @package SpringDevs\Subscription
  */
@@ -148,6 +148,8 @@ do_action( 'before_single_subscrpt_content' );
 		</tr>
 	</tfoot>
 </table>
+
+<?php do_action( 'subscrpt_after_subscription_totals', (int) $id ); ?>
 
 <section class="woocommerce-customer-details">
 	<h2 class="woocommerce-column__title"><?php esc_html_e( 'Billing address', 'sdevs_subscrpt' ); ?></h2>

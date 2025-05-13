@@ -1,6 +1,9 @@
 <?php
 
 use Automattic\WooCommerce\Internal\DataStores\Orders\CustomOrdersTableController;
+use SpringDevs\Subscription\Utils\Product;
+use SpringDevs\Subscription\Utils\ProductFactory;
+use SpringDevs\Subscription\Utils\SubscriptionProduct;
 
 /**
  * Generate Url for Subscription Action.
@@ -97,11 +100,11 @@ if ( ! function_exists( 'is_wc_order_hpos_enabled' ) ) {
 	 * Check if HPOS enabled.
 	 */
 	function is_wc_order_hpos_enabled() {
-			return function_exists( 'wc_get_container' ) ?
-					wc_get_container()
-					->get( CustomOrdersTableController::class )
-					->custom_orders_table_usage_is_enabled()
-				: false;
+		return function_exists( 'wc_get_container' ) ?
+			wc_get_container()
+				->get( CustomOrdersTableController::class )
+				->custom_orders_table_usage_is_enabled()
+			: false;
 	}
 }
 
@@ -129,6 +132,7 @@ if ( ! function_exists( 'sdevs_order_status_label' ) ) {
 	 */
 	function sdevs_order_status_label( $status ) {
 		$order_statuses = wc_get_order_statuses();
+
 		return ( isset( $order_statuses[ "wc-{$status}" ] ) ? $order_statuses[ "wc-{$status}" ] : $status );
 	}
 }
@@ -166,4 +170,12 @@ if ( ! function_exists( 'get_timing_types' ) ) {
 			),
 		);
 	}
+}
+
+function sdevs_get_subscription_product( $product ): Product {
+	if ( is_int( $product ) ) {
+		$product = wc_get_product( $product );
+	}
+
+	return ProductFactory::load( $product );
 }

@@ -14,14 +14,46 @@ class Product {
 	 * Initialize the class
 	 */
 	public function __construct() {
-		add_filter( 'woocommerce_product_single_add_to_cart_text', array( $this, 'change_single_add_to_cart_text' ) );
-		add_filter( 'woocommerce_product_add_to_cart_text', array( $this, 'change_single_add_to_cart_text' ) );
+		add_filter(
+			'woocommerce_product_single_add_to_cart_text',
+			array(
+				$this,
+				'change_single_add_to_cart_text',
+			),
+			10,
+			2
+		);
+		add_filter( 'woocommerce_product_add_to_cart_text', array( $this, 'change_single_add_to_cart_text' ), 10, 2 );
 		add_filter( 'woocommerce_get_price_html', array( $this, 'change_price_html' ), 10, 2 );
 		add_filter( 'woocommerce_quantity_input_args', array( $this, 'update_input_args' ), 10, 2 );
 		add_filter( 'woocommerce_add_to_cart', array( $this, 'update_cart_quantity' ), 10, 3 );
-		add_filter( 'woocommerce_store_api_product_quantity_minimum', array( $this, 'update_quantity_min_max' ), 10, 2 );
-		add_filter( 'woocommerce_store_api_product_quantity_maximum', array( $this, 'update_quantity_min_max' ), 10, 2 );
-		add_action( 'woocommerce_after_cart_item_quantity_update', array( $this, 'validate_quantity_on_manual_renewal' ), 10, 2 );
+		add_filter(
+			'woocommerce_store_api_product_quantity_minimum',
+			array(
+				$this,
+				'update_quantity_min_max',
+			),
+			10,
+			2
+		);
+		add_filter(
+			'woocommerce_store_api_product_quantity_maximum',
+			array(
+				$this,
+				'update_quantity_min_max',
+			),
+			10,
+			2
+		);
+		add_action(
+			'woocommerce_after_cart_item_quantity_update',
+			array(
+				$this,
+				'validate_quantity_on_manual_renewal',
+			),
+			10,
+			2
+		);
 		add_filter( 'woocommerce_is_purchasable', array( $this, 'check_if_purchasable' ), 20, 2 );
 		add_action( 'woocommerce_single_product_summary', array( $this, 'text_if_active' ) );
 		add_filter( 'woocommerce_loop_add_to_cart_link', array( $this, 'remove_button_active_products' ), 10, 2 );
@@ -36,12 +68,13 @@ class Product {
 	 * @return mixed
 	 */
 	public function remove_button_active_products( $button, $product ) {
+		$product = sdevs_get_subscription_product( $product );
 		if ( ! $product->is_type( 'simple' ) ) {
 			return $button;
 		}
-		$enabled = $product->get_meta( '_subscrpt_enabled' );
-		if ( $enabled ) {
-			$limit = $product->get_meta( '_subscrpt_limit' );
+
+		if ( $product->is_enabled() ) {
+			$limit = $product->get_limit();
 			if ( 'one' === $limit ) {
 				$unexpired = Helper::subscription_exists( $product->get_id(), array( 'active', 'pending' ) );
 				if ( $unexpired ) {
@@ -60,12 +93,13 @@ class Product {
 	 */
 	public function text_if_active() {
 		global $product;
-		if ( ! $product->is_type( 'simple' ) ) {
+		$sdevs_product = sdevs_get_subscription_product( $product );
+		if ( ! $sdevs_product->is_type( 'simple' ) ) {
 			return;
 		}
-		$enabled = $product->get_meta( '_subscrpt_enabled' );
-		if ( $enabled ) {
-			$limit = $product->get_meta( '_subscrpt_limit' );
+
+		if ( $sdevs_product->is_enabled() ) {
+			$limit = $sdevs_product->get_limit();
 			if ( 'unlimited' === $limit ) {
 				return;
 			}
@@ -86,17 +120,17 @@ class Product {
 	}
 
 	/**
-	 * Check if product pruchasable.
+	 * Check if product purchasable.
 	 *
 	 * @param boolean     $is_purchasable True\False.
-	 * @param \WC_Product $product        Product.
+	 * @param \WC_Product $product Product.
 	 *
 	 * @return boolean
 	 */
 	public function check_if_purchasable( $is_purchasable, $product ) {
-		$enabled = $product->get_meta( '_subscrpt_enabled' );
-		if ( $enabled ) {
-			$limit = $product->get_meta( '_subscrpt_limit' );
+		$product = sdevs_get_subscription_product( $product );
+		if ( $product->is_enabled() ) {
+			$limit = $product->get_limit();
 			if ( 'unlimited' === $limit ) {
 				return true;
 			} elseif ( 'only_one' === $limit ) {
@@ -105,6 +139,7 @@ class Product {
 				return ! Helper::subscription_exists( $product->get_id(), array( 'active', 'pending' ) );
 			}
 		}
+
 		return $is_purchasable;
 	}
 
@@ -145,6 +180,7 @@ class Product {
 
 			return $item_quantity;
 		}
+
 		return $value;
 	}
 
@@ -194,18 +230,19 @@ class Product {
 	/**
 	 * Change single product add-to-cart button text.
 	 *
-	 * @param String $text Add-to-cart button Text.
+	 * @param string      $text Add-to-cart button Text.
+	 * @param \WC_Product $product Product Object.
 	 */
-	public function change_single_add_to_cart_text( $text ) {
-		global $product;
-		if ( ! $product || $product->is_type( 'variable' ) || '' === $product->get_price() ) {
+	public function change_single_add_to_cart_text( $text, $product ) {
+		$product = sdevs_get_subscription_product( $product );
+		if ( $product->is_type( 'variable' ) || '' === $product->get_price() ) {
 			return $text;
 		}
-		$cart_btn_label = $product->get_meta( '_subscrpt_cart_btn_label' );
+		$cart_btn_label = $product->get_button_label();
 		$expired        = Helper::subscription_exists( $product->get_id(), 'expired' );
 		if ( $expired ) {
 			$text = __( 'Renew', 'sdevs_subscrpt' );
-		} elseif ( $product->get_meta( '_subscrpt_enabled' ) && $cart_btn_label ) {
+		} elseif ( $product->is_enabled() && $cart_btn_label ) {
 			$text = $cart_btn_label;
 		}
 
@@ -221,22 +258,21 @@ class Product {
 	 * @return mixed
 	 */
 	public function change_price_html( $price, $product ) {
+		$product = sdevs_get_subscription_product( $product );
 		if ( ! $product->is_type( 'simple' ) || '' === $price ) {
 			return $price;
 		}
 
-		$enabled = $product->get_meta( '_subscrpt_enabled' );
-		if ( $enabled ) :
-			$timing_option   = $product->get_meta( '_subscrpt_timing_option' );
-			$type            = Helper::get_typos( 1, $timing_option );
-			$meta_trial_time = $product->get_meta( '_subscrpt_trial_timing_per' );
-			$has_trial       = Helper::check_trial( $product->get_id() );
-			$trial           = null;
-			if ( ! empty( $meta_trial_time ) && $meta_trial_time > 0 && $has_trial ) {
-				$trial = '<br/><small> + Get ' . $meta_trial_time . ' ' . Helper::get_typos( $meta_trial_time, $product->get_meta( '_subscrpt_trial_timing_option' ) ) . ' free trial!</small>';
+		if ( $product->is_enabled() ) :
+			$timing_option = $product->get_timing_option();
+			$type          = Helper::get_typos( 1, $timing_option );
+			$trial         = null;
+			if ( $product->has_trial() ) {
+				$meta_trial_time = $product->get_trial_timing_per();
+				$trial           = '<br/><small> + Get ' . $meta_trial_time . ' ' . Helper::get_typos( $meta_trial_time, $product->get_trial_timing_option() ) . ' free trial!</small>';
 			}
 
-			return apply_filters( 'subscrpt_simple_price_html', ( $price . ' / ' . $type . $trial ), $product, $price, $timing_option, $trial );
+			return apply_filters( 'subscrpt_simple_price_html', ( $price . ' / ' . $type . $trial ), $product, $price, $trial );
 		else :
 			return $price;
 		endif;

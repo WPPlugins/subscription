@@ -12,6 +12,7 @@ use SpringDevs\Subscription\Illuminate\Helper;
  */
 class Subscriptions {
 
+
 	/**
 	 * Initialize the class.
 	 */
@@ -40,6 +41,7 @@ class Subscriptions {
 	public function remove_bulk_actions( $actions ) {
 		unset( $actions['edit'] );
 		unset( $actions['trash'] );
+
 		return $actions;
 	}
 
@@ -57,6 +59,7 @@ class Subscriptions {
 				$temp_metas[ $key ] = $meta;
 			}
 		}
+
 		return $temp_metas;
 	}
 
@@ -86,6 +89,7 @@ class Subscriptions {
 		unset( $actions['view'] );
 		unset( $actions['trash'] );
 		unset( $actions['edit'] );
+
 		return $actions;
 	}
 
@@ -103,6 +107,7 @@ class Subscriptions {
 		$columns['subscrpt_status']     = __( 'Status', 'sdevs_subscrpt' );
 		unset( $columns['date'] );
 		unset( $columns['cb'] );
+
 		return $columns;
 	}
 
@@ -128,7 +133,8 @@ class Subscriptions {
 				<a href="mailto:<?php echo wp_kses_post( $order->get_billing_email() ); ?>"><?php echo wp_kses_post( $order->get_billing_email() ); ?></a>
 				<br />
 				<?php if ( ! empty( $order->get_billing_phone() ) ) : ?>
-				Phone : <a href="tel:<?php echo esc_js( $order->get_billing_phone() ); ?>"><?php echo esc_js( $order->get_billing_phone() ); ?></a>
+					Phone : <a
+						href="tel:<?php echo esc_js( $order->get_billing_phone() ); ?>"><?php echo esc_js( $order->get_billing_phone() ); ?></a>
 				<?php endif; ?>
 				<?php
 			} elseif ( 'subscrpt_next_date' === $column ) {
@@ -137,7 +143,8 @@ class Subscriptions {
 			} elseif ( 'subscrpt_status' === $column ) {
 				$status_obj = get_post_status_object( get_post_status( $post_id ) );
 				?>
-				<span class="subscrpt-<?php echo esc_html( $status_obj->name ); ?>"><?php echo esc_html( $status_obj->label ); ?></span>
+				<span
+					class="subscrpt-<?php echo esc_html( $status_obj->name ); ?>"><?php echo esc_html( $status_obj->label ); ?></span>
 				<?php
 			}
 		} else {
@@ -146,7 +153,7 @@ class Subscriptions {
 	}
 
 	/**
-	 * Create metaboxes for admin subscriptions.
+	 * Create meta boxes for admin subscriptions.
 	 */
 	public function create_meta_boxes() {
 		remove_meta_box( 'submitdiv', 'subscrpt_order', 'side' );
@@ -207,8 +214,13 @@ class Subscriptions {
 		$subscription_id = $post->ID;
 		global $wpdb;
 		$table_name = $wpdb->prefix . 'subscrpt_order_relation';
-		// @phpcs:ignore
-		$order_histories = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE subscription_id=%d', array( $table_name, $subscription_id ) ) );
+        // @phpcs:ignore
+        $order_histories = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE subscription_id=%d', array(
+			$table_name,
+			$subscription_id,
+			)
+			)
+		);
 
 		include 'views/order-history.php';
 	}
@@ -227,7 +239,8 @@ class Subscriptions {
 			else :
 				?>
 				<a href="https://springdevs.com/subscription" target="_blank">
-					<img style="width: 100%;" src="<?php echo esc_html( SUBSCRPT_ASSETS . '/images/subscrpt-ads.png' ); ?>" />
+					<img style="width: 100%;"
+						src="<?php echo esc_html( SUBSCRPT_ASSETS . '/images/subscrpt-ads.png' ); ?>" />
 				</a>
 				<?php
 			endif;
@@ -238,29 +251,40 @@ class Subscriptions {
 	 * Save subscription HTML.
 	 */
 	public function subscrpt_order_save_post() {
-		$actions = array(
-			array(
+		$actions_data = array(
+			'active'       => array(
 				'label' => __( 'Activate Subscription', 'sdevs_subscrpt' ),
 				'value' => 'active',
 			),
-			array(
+			'pending'      => array(
 				'label' => __( 'Pending Subscription', 'sdevs_subscrpt' ),
 				'value' => 'pending',
 			),
-			array(
+			'expire'       => array(
 				'label' => __( 'Expire Subscription', 'sdevs_subscrpt' ),
 				'value' => 'expired',
 			),
-			array(
+			'pe_cancelled' => array(
 				'label' => __( 'Pending Cancel Subscription', 'sdevs_subscrpt' ),
 				'value' => 'pe_cancelled',
 			),
-			array(
+			'cancelled'    => array(
 				'label' => __( 'Cancel Subscription', 'sdevs_subscrpt' ),
 				'value' => 'cancelled',
 			),
 		);
+
+		$map_actions = array(
+			'pending'      => array( 'active', 'cancelled' ),
+			'active'       => array( 'pe_cancelled', 'cancelled' ),
+			'pe_cancelled' => array( 'active', 'cancelled' ),
+			'cancelled'    => array( 'active' ),
+			'expired'      => array(),
+		);
+
 		$status  = get_post_status( get_the_ID() );
+		$actions = $map_actions[ $status ];
+
 		include 'views/subscription-save-meta.php';
 	}
 
@@ -409,7 +433,7 @@ class Subscriptions {
 			?>
 			<script>
 				jQuery(document).ready(function() {
-					jQuery(window).off("beforeunload", null);
+					jQuery(window).off('beforeunload', null);
 				});
 			</script>
 			<?php
@@ -422,7 +446,9 @@ class Subscriptions {
 		}
 		remove_all_actions( 'save_post' );
 
-		$action = sanitize_text_field( $_POST['subscrpt_order_action'] );
+		$action     = sanitize_text_field( wp_unslash( $_POST['subscrpt_order_action'] ) );
+		$old_status = get_post_status( $post_id );
+
 		wp_update_post(
 			array(
 				'ID'          => $post_id,
@@ -430,11 +456,18 @@ class Subscriptions {
 			)
 		);
 
+		if ( $old_status !== $action ) {
+			$old_status_object = get_post_status_object( $old_status );
+			$new_status_object = get_post_status_object( $action );
+			WC()->mailer();
+			do_action( 'subscrpt_status_changed_admin_email_notification', $post_id, $old_status_object->label, $new_status_object->label );
+		}
+
 		$order_id = get_post_meta( $post_id, '_subscrpt_order_id', true );
 		if ( 'active' === $action ) {
 			$order = wc_get_order( $order_id );
 			$order->update_status( 'completed' );
-			Action::status( $action, $post_id, false );
+			Action::status( $action, $post_id );
 		} else {
 			Action::status( $action, $post_id );
 		}
