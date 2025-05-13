@@ -497,6 +497,7 @@ body.wp-subscription_page_wp-subscription-support #wpcontent {
 /* Subscriptions List Page Layout */
 .wp-subscription-admin-content.list-page {
     max-width: 1240px;
+    margin: 32px auto 0 auto;
     background: #fff;
     padding: 32px 24px 24px 24px;
     border-radius: 12px;
