@@ -24,13 +24,13 @@ class Helper {
 	 */
 	public static function get_typos( $number, $typo ) {
 		if ( 1 === (int) $number && 'days' === $typo ) {
-			return __( 'day', 'sdevs_subscrpt' );
+			return __( 'day', 'wp_subscription' );
 		} elseif ( 1 === (int) $number && 'weeks' === $typo ) {
-			return __( 'week', 'sdevs_subscrpt' );
+			return __( 'week', 'wp_subscription' );
 		} elseif ( 1 === (int) $number && 'months' === $typo ) {
-			return __( 'month', 'sdevs_subscrpt' );
+			return __( 'month', 'wp_subscription' );
 		} elseif ( 1 === (int) $number && 'years' === $typo ) {
-			return __( 'year', 'sdevs_subscrpt' );
+			return __( 'year', 'wp_subscription' );
 		} else {
 			return $typo;
 		}
@@ -284,14 +284,14 @@ class Helper {
 				'comment_author'  => 'Subscription for WooCommerce',
 				'comment_content' => sprintf(
 					// translators: order id.
-					__( 'The order %s has been created for the subscription', 'sdevs_subscrpt' ),
+					__( 'The order %s has been created for the subscription', 'wp_subscription' ),
 					$order_id
 				),
 				'comment_post_ID' => $subscription_id,
 				'comment_type'    => 'order_note',
 			)
 		);
-		update_comment_meta( $comment_id, '_subscrpt_activity', __( 'Renewal Order', 'sdevs_subscrpt' ) );
+		update_comment_meta( $comment_id, '_subscrpt_activity', __( 'Renewal Order', 'wp_subscription' ) );
 
 		$wpdb->insert(
 			$history_table,
@@ -334,14 +334,14 @@ class Helper {
 				'comment_author'  => 'Subscription for WooCommerce',
 				'comment_content' => sprintf(
 					// translators: Order Id.
-					__( 'Subscription successfully created.	order is %s', 'sdevs_subscrpt' ),
+					__( 'Subscription successfully created.	order is %s', 'wp_subscription' ),
 					$order_item->get_order_id()
 				),
 				'comment_post_ID' => $subscription_id,
 				'comment_type'    => 'order_note',
 			)
 		);
-		update_comment_meta( $comment_id, '_subscrpt_activity', __( 'New Subscription', 'sdevs_subscrpt' ) );
+		update_comment_meta( $comment_id, '_subscrpt_activity', __( 'New Subscription', 'wp_subscription' ) );
 
 		update_post_meta( $subscription_id, '_subscrpt_product_id', $product->get_id() );
 
@@ -449,13 +449,24 @@ class Helper {
 	 * @return void
 	 */
 	public static function clone_stripe_metadata_for_renewal( $subscription_id, $old_order, $new_order ) {
-		$is_auto_renew  = get_post_meta( $subscription_id, '_subscrpt_auto_renew', true );
-		$stripe_enabled = ( 'stripe' === $old_order->get_payment_method() && in_array( $is_auto_renew, array( 1, '1' ), true ) && subscrpt_is_auto_renew_enabled() && '1' === get_option( 'subscrpt_stripe_auto_renew', '1' ) );
+		$is_auto_renew = get_post_meta( $subscription_id, '_subscrpt_auto_renew', true );
+		if ( empty( $is_auto_renew ) && subscrpt_is_auto_renew_enabled() ) {
+			$is_auto_renew = true;
+			update_post_meta( $subscription_id, '_subscrpt_auto_renew', true );
+		}
+
+		$stripe_enabled = ( 'stripe' === $old_order->get_payment_method() && in_array( $is_auto_renew, array( '1', 1, true ), true ) && subscrpt_is_auto_renew_enabled() && '1' === get_option( 'subscrpt_stripe_auto_renew', '1' ) );
+
 		if ( $stripe_enabled ) {
 			$new_order->update_meta_data( '_stripe_customer_id', $old_order->get_meta( '_stripe_customer_id' ) );
 			$new_order->update_meta_data( '_stripe_source_id', $old_order->get_meta( '_stripe_source_id' ) );
 			$new_order->set_payment_method( $old_order->get_payment_method() );
 			$new_order->set_payment_method_title( $old_order->get_payment_method_title() );
+
+			// Add debug log.
+			wp_subscrpt_write_debug_log( "Stripe metadata cloned for renewal order #{$new_order->get_id()} from old order #{$old_order->get_id()}" );
+		} else {
+			wp_subscrpt_write_debug_log( "Stripe metadata did not clone for renewal order #{$new_order->get_id()} from old order #{$old_order->get_id()}" );
 		}
 	}
 
@@ -531,6 +542,9 @@ class Helper {
 			)
 		);
 
+		// Add debug log.
+		wp_subscrpt_write_debug_log( "Renewal order #{$new_order->get_id()} created for old order #{$old_order->get_id()}" );
+
 		return array(
 			'order'         => $new_order,
 			'order_item_id' => $new_order_item_id,
@@ -548,7 +562,7 @@ class Helper {
 		$old_order = wc_get_order( $old_order_id );
 		if ( ! $old_order || 'completed' !== $old_order->get_status() ) {
 			if ( ! is_admin() && function_exists( 'wc_add_notice' ) ) {
-				return wc_add_notice( __( 'Subscription renewal isn\'t possible due to previous order not completed or deletion.', 'sdevs_subscrpt' ), 'error' );
+				return wc_add_notice( __( 'Subscription renewal isn\'t possible due to previous order not completed or deletion.', 'wp_subscription' ), 'error' );
 			}
 			return false;
 		}

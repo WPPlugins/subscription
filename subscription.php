@@ -8,7 +8,7 @@ Plugin URI: https://wpsubscription.co/
 Author: converswp
 Author URI: https://wpsubscription.co/
 
-Version: 1.4.2
+Version: 1.5.0
 License: GPLv2
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 Text Domain: wp_subscription
@@ -16,6 +16,10 @@ Domain Path: /languages
 */
 
 // don't call the file directly.
+
+use Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry;
+use SpringDevs\Subscription\Illuminate\Gateways\Paypal\Paypal_Blocks_Integration;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -35,7 +39,7 @@ final class Sdevs_Subscription {
 	 *
 	 * @var string
 	 */
-	const version = '1.4.2';
+	const version = '1.5.0';
 
 	/**
 	 * Holds various class instances
@@ -171,29 +175,39 @@ final class Sdevs_Subscription {
 		add_action( 'init', array( $this, 'init_classes' ) );
 		add_action( 'init', array( $this, 'localization_setup' ) );
 		add_action( 'init', array( $this, 'run_update' ) );
-		
+
 		// HPOS Compatibility: Declare support for custom order tables
-		add_action('before_woocommerce_init', function() {
-			if (class_exists(\Automattic\WooCommerce\Utilities\FeaturesUtil::class)) {
-				\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility('custom_order_tables', __FILE__, true);
+		add_action(
+			'before_woocommerce_init',
+			function () {
+				if ( class_exists( \Automattic\WooCommerce\Utilities\FeaturesUtil::class ) ) {
+					\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true );
+				}
 			}
-		});
+		);
 
 		// HPOS Compatibility: Register subscription post type with HPOS support
-		add_action('init', function() {
-			register_post_type('subscrpt_order', array(
-				'hpos' => true,
-				'public' => false,
-				'show_ui' => true,
-				'show_in_menu' => false,
-				'supports' => array('title'),
-				'capability_type' => 'post',
-				'capabilities' => array(
-					'create_posts' => false,
-				),
-				'map_meta_cap' => true,
-			));
-		}, 0);
+		add_action(
+			'init',
+			function () {
+				register_post_type(
+					'subscrpt_order',
+					array(
+						'hpos'            => true,
+						'public'          => false,
+						'show_ui'         => true,
+						'show_in_menu'    => false,
+						'supports'        => array( 'title' ),
+						'capability_type' => 'post',
+						'capabilities'    => array(
+							'create_posts' => false,
+						),
+						'map_meta_cap'    => true,
+					)
+				);
+			},
+			0
+		);
 	}
 
 	/**
@@ -216,7 +230,7 @@ final class Sdevs_Subscription {
 			$this->container['ajax'] = new SpringDevs\Subscription\Ajax();
 		}
 
-		$this->container['api']    = new SpringDevs\Subscription\Api();
+		$this->container['api']    = new SpringDevs\Subscription\API();
 		$this->container['assets'] = new SpringDevs\Subscription\Assets();
 	}
 
@@ -255,6 +269,33 @@ final class Sdevs_Subscription {
 		}
 	}
 } // Sdevs_Wc_Subscription
+
+// Add Paypal Gateway Blocks.
+if ( ! function_exists( 'wp_subscription_register_paypal_block' ) ) {
+	/**
+	 * Register the PayPal block for WooCommerce Blocks.
+	 */
+	function wp_subscription_register_paypal_block() {
+		// Check if the required class exists.
+		if ( ! class_exists( 'Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType' ) ) {
+			return;
+		}
+
+		// Hook the registration function to the 'woocommerce_blocks_payment_method_type_registration' action.
+		add_action(
+			'woocommerce_blocks_payment_method_type_registration',
+			function ( PaymentMethodRegistry $payment_method_registry ) {
+				$payment_method_registry->register( new Paypal_Blocks_Integration() );
+			}
+		);
+	}
+
+	// Is PayPal integration enabled?
+	$is_paypal_integration_enabled = 'on' === get_option( 'wp_subs_paypal_integration_enabled', 'off' );
+	if ( $is_paypal_integration_enabled ) {
+		add_action( 'woocommerce_blocks_loaded', 'wp_subscription_register_paypal_block' );
+	}
+}
 
 /**
  * Initialize the main plugin

@@ -17,6 +17,7 @@ class Menu {
     public function __construct() {
         add_action( 'admin_menu', array( $this, 'create_admin_menu' ) );
         add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_admin_assets' ) );
+        add_action( 'wp_ajax_wp_subscription_bulk_action', array( $this, 'handle_bulk_action_ajax' ) );
     }
 
     /**
@@ -28,6 +29,25 @@ class Menu {
             WP_SUBSCRIPTION_ASSETS . '/css/admin.css',
             array(),
             WP_SUBSCRIPTION_VERSION
+        );
+        
+        // Enqueue admin JavaScript for subscription list functionality
+        wp_enqueue_script(
+            'sdevs_subscription_admin',
+            WP_SUBSCRIPTION_ASSETS . '/js/admin.js',
+            array( 'jquery' ),
+            WP_SUBSCRIPTION_VERSION,
+            true
+        );
+        
+        // Localize script for AJAX
+        wp_localize_script(
+            'sdevs_subscription_admin',
+            'wp_subscription_ajax',
+            array(
+                'nonce' => wp_create_nonce( 'wp_subscription_bulk_action_nonce' ),
+                'ajaxurl' => admin_url( 'admin-ajax.php' )
+            )
         );
     }
 
@@ -105,7 +125,7 @@ class Menu {
     /**
      * Render the admin header
      */
-    private function render_admin_footer() {
+    public function render_admin_footer() {
         ?>
         <div style="text-align:center;margin:38px 0 0 0;font-size:14px;color:#888;">
             Made with <span style="color:#e25555;font-size:1.1em;">♥</span> by the WP Subscription Team
@@ -120,7 +140,7 @@ class Menu {
     /**
      * Render the admin header
      */
-    private function render_admin_header() {
+    public function render_admin_header() {
         // Get current page slug
         $current = isset($_GET['page']) ? sanitize_text_field($_GET['page']) : 'wp-subscription';
         $menu_items = [
@@ -138,15 +158,17 @@ class Menu {
                 'slug' => 'wp-subscription-settings',
                 'label' => __('Settings', 'wp_subscription'),
                 'url'  => admin_url('admin.php?page=wp-subscription-settings'),
-            ],
+            ]
+        ];
+        // Allow pro plugin to inject menu items
+        $menu_items = apply_filters('wp_subscription_admin_header_menu_items', $menu_items, $current);
+        $menu_items = array_merge($menu_items, [
             [
                 'slug' => 'wp-subscription-support',
                 'label' => __('Support', 'wp_subscription'),
                 'url'  => admin_url('admin.php?page=wp-subscription-support'),
             ],
-        ];
-        // Allow pro plugin to inject menu items
-        $menu_items = apply_filters('wp_subscription_admin_header_menu_items', $menu_items, $current);
+        ]);
         ?>
         <div class="wp-subscription-admin-header">
             <div style="width:1240px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;">
@@ -183,29 +205,115 @@ class Menu {
         $per_page = isset($_GET['per_page']) ? max(1, intval($_GET['per_page'])) : 20;
         $paged = isset($_GET['paged']) ? max(1, intval($_GET['paged'])) : 1;
 
-        // Handle duplicate action
-        if (isset($_GET['action']) && $_GET['action'] === 'duplicate' && !empty($_GET['sub_id'])) {
+        // Handle form submissions (both filters and bulk actions)
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            // Handle bulk actions
+            if (isset($_POST['bulk_action']) || isset($_POST['bulk_action2'])) {
+                $bulk_action = isset($_POST['bulk_action']) ? sanitize_text_field($_POST['bulk_action']) : sanitize_text_field($_POST['bulk_action2']);
+                $action = isset($_POST['action']) ? sanitize_text_field($_POST['action']) : sanitize_text_field($_POST['action2']);
+                
+                if ($bulk_action && $action && $action !== '-1' && isset($_POST['subscription_ids']) && is_array($_POST['subscription_ids'])) {
+                    $subscription_ids = array_map('intval', $_POST['subscription_ids']);
+                    
+                    if ($action === 'trash') {
+                        foreach ($subscription_ids as $sub_id) {
+                            wp_trash_post($sub_id);
+                        }
+                    } elseif ($action === 'restore') {
+                        foreach ($subscription_ids as $sub_id) {
+                            wp_untrash_post($sub_id);
+                        }
+                    } elseif ($action === 'delete') {
+                        foreach ($subscription_ids as $sub_id) {
+                            wp_delete_post($sub_id, true);
+                        }
+                    }
+                    
+                    wp_safe_redirect(admin_url('admin.php?page=wp-subscription'));
+                    exit;
+                }
+            }
+            
+            // Handle filter form submission
+            if (isset($_POST['filter_action'])) {
+                $filter_params = array();
+                
+                if (!empty($_POST['subscrpt_status'])) {
+                    $filter_params['subscrpt_status'] = sanitize_text_field($_POST['subscrpt_status']);
+                }
+                if (!empty($_POST['date_filter'])) {
+                    $filter_params['date_filter'] = sanitize_text_field($_POST['date_filter']);
+                }
+                if (!empty($_POST['s'])) {
+                    $filter_params['s'] = sanitize_text_field($_POST['s']);
+                }
+                if (!empty($_POST['per_page'])) {
+                    $filter_params['per_page'] = intval($_POST['per_page']);
+                }
+                
+                $redirect_url = add_query_arg($filter_params, admin_url('admin.php?page=wp-subscription'));
+                wp_safe_redirect($redirect_url);
+                exit;
+            }
+        }
+
+        // Handle individual actions
+        if (isset($_GET['action']) && !empty($_GET['sub_id'])) {
             $sub_id = intval($_GET['sub_id']);
-            $post = get_post($sub_id);
-            if ($post && $post->post_type === 'subscrpt_order') {
-                $new_post = [
-                    'post_title'   => $post->post_title . ' (Copy)',
-                    'post_content' => $post->post_content,
-                    'post_status'  => 'draft',
-                    'post_type'    => 'subscrpt_order',
-                ];
-                $new_id = wp_insert_post($new_post);
-                if ($new_id) {
-                    $meta = get_post_meta($sub_id);
-                    foreach ($meta as $key => $values) {
-                        foreach ($values as $value) {
-                            add_post_meta($new_id, $key, maybe_unserialize($value));
+            $action = sanitize_text_field($_GET['action']);
+            
+            if ($action === 'duplicate') {
+                $post = get_post($sub_id);
+                if ($post && $post->post_type === 'subscrpt_order') {
+                    $new_post = [
+                        'post_title'   => $post->post_title . ' (Copy)',
+                        'post_content' => $post->post_content,
+                        'post_status'  => 'draft',
+                        'post_type'    => 'subscrpt_order',
+                    ];
+                    $new_id = wp_insert_post($new_post);
+                    if ($new_id) {
+                        $meta = get_post_meta($sub_id);
+                        foreach ($meta as $key => $values) {
+                            foreach ($values as $value) {
+                                add_post_meta($new_id, $key, maybe_unserialize($value));
+                            }
                         }
                     }
                 }
+                wp_safe_redirect(admin_url('admin.php?page=wp-subscription'));
+                exit;
+            } elseif ($action === 'trash') {
+                // Move to trash
+                wp_trash_post($sub_id);
+                wp_safe_redirect(admin_url('admin.php?page=wp-subscription'));
+                exit;
+            } elseif ($action === 'restore') {
+                // Restore from trash
+                wp_untrash_post($sub_id);
+                wp_safe_redirect(admin_url('admin.php?page=wp-subscription'));
+                exit;
+            } elseif ($action === 'delete') {
+                // Permanent delete
+                wp_delete_post($sub_id, true);
+                wp_safe_redirect(admin_url('admin.php?page=wp-subscription'));
+                exit;
+            } elseif ($action === 'clean_trash') {
+                // Clean all trash items
+                $trash_posts = get_posts([
+                    'post_type' => 'subscrpt_order',
+                    'post_status' => 'trash',
+                    'numberposts' => -1,
+                    'fields' => 'ids'
+                ]);
+                
+                foreach ($trash_posts as $trash_id) {
+                    wp_delete_post($trash_id, true);
+                }
+                
+                wp_safe_redirect(admin_url('admin.php?page=wp-subscription&subscrpt_status=trash'));
+                exit;
             }
-            wp_safe_redirect(admin_url('admin.php?page=wp-subscription'));
-            exit;
         }
 
         $args = [
@@ -264,11 +372,7 @@ class Menu {
      * Render Stats page
      */
     public function render_stats_page() {
-        $this->render_admin_header();   
-        // if ( ! class_exists('Sdevs_Wc_Subscription_Pro') ){
-        //     $this->render_admin_footer();
-        //     return;
-        // }
+        $this->render_admin_header();
 
         if ( ! class_exists('Sdevs_Wc_Subscription_Pro') ) { ?>
             <div class="wp-subscription-admin-content" style="max-width:1240px;margin:32px auto 0 auto">
@@ -288,149 +392,14 @@ class Menu {
                 </div>
             </div>
         <?php 
-            $this->render_admin_footer();
-            return;
+        } else {
+            // Allow pro plugin to override the entire stats page content
+            do_action('wp_subscription_render_stats_page');
         }
 
-        global $wpdb;
-        $months = [];
-        $now = current_time('timestamp');
-        for ($i = 11; $i >= 0; $i--) {
-            $month = strtotime("-{$i} month", $now);
-            $key = date('Y-m', $month);
-            $months[$key] = [
-                'label' => date('M Y', $month),
-                'total' => 0,
-                'active' => 0,
-                'cancelled' => 0,
-                'revenue' => 0.0,
-            ];
-        }
-        $start = strtotime('-11 months', $now);
-        $start = strtotime(date('Y-m-01 00:00:00', $start));
-        $end = strtotime(date('Y-m-t 23:59:59', $now));
-        $subs = $wpdb->get_results($wpdb->prepare(
-            "SELECT ID, post_status, post_date_gmt FROM {$wpdb->posts} WHERE post_type='subscrpt_order' AND post_status != 'trash' AND post_date_gmt >= %s AND post_date_gmt <= %s",
-            gmdate('Y-m-d H:i:s', $start),
-            gmdate('Y-m-d H:i:s', $end)
-        ));
-        // dd($subs);
-        foreach ($subs as $sub) {
-            $month = date('Y-m', strtotime($sub->post_date_gmt));
-            if (!isset($months[$month])) continue;
-            $months[$month]['total']++;
-            if ($sub->post_status === 'active') $months[$month]['active']++;
-            if ($sub->post_status === 'cancelled') $months[$month]['cancelled']++;
-            // Revenue: get price meta
-            $price = get_post_meta($sub->ID, '_subscrpt_price', true);
-            $months[$month]['revenue'] += floatval($price);
-        }
-        // Next month projection: current active * avg revenue per active
-        $active_now = $months[array_key_last($months)]['active'];
-        $revenue_now = $months[array_key_last($months)]['revenue'];
-        $avg_per_active = $active_now ? ($revenue_now / $active_now) : 0;
-        $projection = round($active_now * $avg_per_active, 2);
-        // Previous month
-        $month_keys = array_keys($months);
-        $prev_month_key = $month_keys[count($month_keys)-2] ?? null;
-        $prev_month_label = $prev_month_key ? $months[$prev_month_key]['label'] : '';
-        $prev_month_revenue = $prev_month_key ? $months[$prev_month_key]['revenue'] : 0;
-        // Next month name
-        $next_month_label = date('M Y', strtotime('+1 month', $now));
-        ?>
-        <div class="wp-subscription-admin-content" style="max-width:1240px;margin:32px auto 0 auto;">
-            <div class="wp-subscription-admin-box" style="margin-bottom:32px;">
-                <h1 class="wp-subscription-admin-title" style="margin-bottom:18px;">Monthly Subscription Report</h1>
-                <div style="display:flex;gap:24px;flex-wrap:wrap;margin-bottom:50px;">
-                    <div style="flex:1;min-width:180px;background:#f7fafd;border-radius:8px;padding:18px 22px;text-align:center;">
-                        <div style="margin-bottom:10px;font-size:2em;font-weight:700;color:#2563eb;"><?php echo intval($months[array_key_last($months)]['total']); ?></div>
-                        <div style="color:#888;font-size:13px;">Subscriptions This Month</div>
-                    </div>
-                    <div style="flex:1;min-width:180px;background:#f7fafd;border-radius:8px;padding:18px 22px;text-align:center;">
-                        <div style="margin-bottom:10px;font-size:2em;font-weight:700;color:#27c775;"><?php echo intval($months[array_key_last($months)]['active']); ?></div>
-                        <div style="color:#888;font-size:13px;">Active Subscriptions</div>
-                    </div>
-                    <div style="flex:1;min-width:180px;background:#f7fafd;border-radius:8px;padding:18px 22px;text-align:center;">
-                        <div style="margin-bottom:10px;font-size:2em;font-weight:700;color:#d93025;"><?php echo intval($months[array_key_last($months)]['cancelled']); ?></div>
-                        <div style="color:#888;font-size:13px;">Cancelled This Month</div>
-                    </div>
-                    <div style="flex:1;min-width:180px;background:#f7fafd;border-radius:8px;padding:18px 22px;text-align:center;">
-                        <div style="margin-bottom:10px;font-size:2em;font-weight:700;color:#7f54b3;">$<?php echo number_format($months[array_key_last($months)]['revenue'], 2); ?></div>
-                        <div style="color:#888;font-size:13px;">Revenue This Month</div>
-                    </div>
-                    <div style="flex:1;min-width:180px;background:#f4f7fa;border-radius:8px;padding:18px 22px;text-align:center;">
-                        <div style="margin-bottom:10px;font-size:1.5em;font-weight:700;color:#7f54b3;">$<?php echo number_format($prev_month_revenue, 2); ?></div>
-                        <div style="font-size:1.1em;font-weight:600;color:#888;margin-bottom:2px;">Previous Month (<?php echo esc_html($prev_month_label); ?>)</div>
-                    </div>
-                    <div style="flex:1;min-width:180px;background:#e6f0fa;border-radius:8px;padding:18px 22px;text-align:center;">
-                        <div style="margin-bottom:10px;font-size:1.5em;font-weight:700;color:#2196f3;">$<?php echo number_format($projection, 2); ?></div>
-                        <div style="font-size:1.1em;font-weight:600;color:#888;margin-bottom:2px;">Next Month Projection (<?php echo esc_html($next_month_label); ?>)</div>
-                    </div>
-                </div>
-                <canvas id="wpsubscription-report-chart" height="110"></canvas>
-            </div>
-        </div>
-        
-        <?php $this->render_admin_footer(); ?>
+        $this->render_admin_footer();
 
-        <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-        <script>
-        const ctx = document.getElementById('wpsubscription-report-chart').getContext('2d');
-        const chart = new Chart(ctx, {
-            type: 'bar',
-            data: {
-                labels: <?php echo json_encode(array_column($months, 'label')); ?>,
-                datasets: [
-                    {
-                        label: 'Total',
-                        data: <?php echo json_encode(array_column($months, 'total')); ?>,
-                        backgroundColor: '#2563eb',
-                    },
-                    {
-                        label: 'Active',
-                        data: <?php echo json_encode(array_column($months, 'active')); ?>,
-                        backgroundColor: '#27c775',
-                    },
-                    {
-                        label: 'Cancelled',
-                        data: <?php echo json_encode(array_column($months, 'cancelled')); ?>,
-                        backgroundColor: '#d93025',
-                    },
-                    {
-                        label: 'Revenue',
-                        data: <?php echo json_encode(array_map('floatval', array_column($months, 'revenue'))); ?>,
-                        backgroundColor: '#7f54b3',
-                        type: 'line',
-                        yAxisID: 'y1',
-                        borderColor: '#7f54b3',
-                        fill: false,
-                        tension: 0.3,
-                        pointRadius: 3,
-                        pointBackgroundColor: '#7f54b3',
-                    }
-                ]
-            },
-            options: {
-                responsive: true,
-                interaction: { mode: 'index', intersect: false },
-                plugins: {
-                    legend: { position: 'top' },
-                    title: { display: false },
-                    tooltip: { enabled: true }
-                },
-                scales: {
-                    y: { beginAtZero: true, title: { display: true, text: 'Count' } },
-                    y1: {
-                        beginAtZero: true,
-                        position: 'right',
-                        grid: { drawOnChartArea: false },
-                        title: { display: true, text: 'Revenue ($)' }
-                    }
-                }
-            }
-        });
-        </script>
-        <?php
+        return;
     }
 
     /**
@@ -482,7 +451,7 @@ class Menu {
             
             <!-- Product Overview & Video -->
             <div class="wp-subscription-admin-box" style="margin-bottom:24px;display:flex;gap:32px;align-items:flex-start;flex-wrap:wrap;">
-                <div style="flex:2;min-width:260px;">
+                <div style="flex:1;">
                     <h3>Product Overview</h3>
                     <p style="font-size:14px;line-height:1.7;margin:0 0 10px 0;">
                         WPSubscription helps you to sell products and services on a recurring basis using your existing WooCommerce store. Whether you're offering digital licenses, physical product boxes, or ongoing service plans, this plugin provides the tools to build and manage subscription models.
@@ -497,12 +466,11 @@ class Menu {
                         <li>Integrate with payment gateways that support recurring billing (Stripe, PayPal)</li>
                     </ul>
                 </div>
-                <div style="flex:1;min-width:220px;max-width:320px;">
+                <div style="flex:1;">
                     <div style="background:#f4f7fa;border-radius:8px;padding:10px 10px 6px 10px;box-shadow:0 2px 8px #e0e7ef;">
                         <div style="position:relative;padding-bottom:56.25%;height:0;overflow:hidden;border-radius:6px;text-align: center;">
-                            <!-- <iframe src="https://www.youtube.com/embed/XXXXXXXX" title="WP Subscription Overview" frameborder="0" allowfullscreen style="position:absolute;top:0;left:0;width:100%;height:100%;border-radius:6px;"></iframe> -->
-                            <img src="<?php echo WP_SUBSCRIPTION_ASSETS; ?>/images/logo.png" alt="WP Subscription Overview" style="width:160px;height:160px;border-radius:6px;">
-                        </div>
+                            <iframe width="560" height="315" src="https://www.youtube-nocookie.com/embed/o8usgcZp1nY?si=iPb5z7bvcy0rIyOQ" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+ß                        </div>
                         <!-- <div style="text-align:center;font-size:13px;color:#888;margin-top:4px;">Watch: Quick Product Tour</div> -->
                     </div>
                 </div>
@@ -586,5 +554,100 @@ class Menu {
      */
     public function render_legacy_subscriptions_page() {
         // No longer needed, as the menu now links directly to the post type list.
+    }
+
+    /**
+     * Handle bulk action AJAX
+     */
+    public function handle_bulk_action_ajax() {
+        // Verify nonce
+        if ( ! wp_verify_nonce( $_POST['nonce'], 'wp_subscription_bulk_action_nonce' ) ) {
+            wp_send_json_error( array( 'message' => __( 'Security check failed.', 'wp_subscription' ) ) );
+        }
+        
+        // Check permissions
+        if ( ! current_user_can( 'manage_woocommerce' ) ) {
+            wp_send_json_error( array( 'message' => __( 'You do not have permission to perform this action.', 'wp_subscription' ) ) );
+        }
+        
+        // Get action and subscription IDs
+        $bulk_action = sanitize_text_field( $_POST['bulk_action'] );
+        $subscription_ids = isset( $_POST['subscription_ids'] ) ? array_map( 'intval', $_POST['subscription_ids'] ) : array();
+        
+        if ( empty( $subscription_ids ) ) {
+            wp_send_json_error( array( 'message' => __( 'No subscriptions selected.', 'wp_subscription' ) ) );
+        }
+        
+        $processed_count = 0;
+        $errors = array();
+        
+        foreach ( $subscription_ids as $subscription_id ) {
+            $post = get_post( $subscription_id );
+            
+            if ( ! $post || $post->post_type !== 'subscrpt_order' ) {
+                $errors[] = sprintf( __( 'Subscription #%d not found.', 'wp_subscription' ), $subscription_id );
+                continue;
+            }
+            
+            try {
+                switch ( $bulk_action ) {
+                    case 'trash':
+                        if ( wp_trash_post( $subscription_id ) ) {
+                            $processed_count++;
+                        } else {
+                            $errors[] = sprintf( __( 'Failed to move subscription #%d to trash.', 'wp_subscription' ), $subscription_id );
+                        }
+                        break;
+                        
+                    case 'restore':
+                        if ( wp_untrash_post( $subscription_id ) ) {
+                            $processed_count++;
+                        } else {
+                            $errors[] = sprintf( __( 'Failed to restore subscription #%d.', 'wp_subscription' ), $subscription_id );
+                        }
+                        break;
+                        
+                    case 'delete':
+                        if ( wp_delete_post( $subscription_id, true ) ) {
+                            $processed_count++;
+                        } else {
+                            $errors[] = sprintf( __( 'Failed to delete subscription #%d.', 'wp_subscription' ), $subscription_id );
+                        }
+                        break;
+                        
+                    default:
+                        $errors[] = sprintf( __( 'Unknown action: %s', 'wp_subscription' ), $bulk_action );
+                        break;
+                }
+            } catch ( Exception $e ) {
+                $errors[] = sprintf( __( 'Error processing subscription #%d: %s', 'wp_subscription' ), $subscription_id, $e->getMessage() );
+            }
+        }
+        
+        // Prepare response message
+        $message = '';
+        if ( $processed_count > 0 ) {
+            switch ( $bulk_action ) {
+                case 'trash':
+                    $message = sprintf( _n( '%d subscription moved to trash.', '%d subscriptions moved to trash.', $processed_count, 'wp_subscription' ), $processed_count );
+                    break;
+                case 'restore':
+                    $message = sprintf( _n( '%d subscription restored.', '%d subscriptions restored.', $processed_count, 'wp_subscription' ), $processed_count );
+                    break;
+                case 'delete':
+                    $message = sprintf( _n( '%d subscription permanently deleted.', '%d subscriptions permanently deleted.', $processed_count, 'wp_subscription' ), $processed_count );
+                    break;
+            }
+        }
+        
+        if ( ! empty( $errors ) ) {
+            $message .= ' ' . __( 'Some errors occurred:', 'wp_subscription' ) . ' ' . implode( ', ', $errors );
+        }
+        
+        if ( $processed_count > 0 ) {
+            wp_send_json_success( array( 'message' => $message ) );
+        } else {
+            wp_send_json_error( array( 'message' => $message ?: __( 'No subscriptions were processed.', 'wp_subscription' ) ) );
+        }
     }
 }
