@@ -4,7 +4,7 @@
 
 namespace Composer\Autoload;
 
-class ComposerStaticInite99228cb41199c13de8801d4b68a8484
+class ComposerStaticInit491aa1cb39e2cdddbda96b848f854796
 {
     public static $files = array (
         '432679542ec02094510a6c6c1c27214d' => __DIR__ . '/../..' . '/includes/functions.php',
@@ -26,57 +26,14 @@ class ComposerStaticInite99228cb41199c13de8801d4b68a8484
 
     public static $classMap = array (
         'Composer\\InstalledVersions' => __DIR__ . '/..' . '/composer/InstalledVersions.php',
-        'SpringDevs\\Subscription\\API' => __DIR__ . '/../..' . '/includes/API.php',
-        'SpringDevs\\Subscription\\Admin' => __DIR__ . '/../..' . '/includes/Admin.php',
-        'SpringDevs\\Subscription\\Admin\\Integrations' => __DIR__ . '/../..' . '/includes/Admin/Integrations.php',
-        'SpringDevs\\Subscription\\Admin\\Links' => __DIR__ . '/../..' . '/includes/Admin/Links.php',
-        'SpringDevs\\Subscription\\Admin\\Menu' => __DIR__ . '/../..' . '/includes/Admin/Menu.php',
-        'SpringDevs\\Subscription\\Admin\\Order' => __DIR__ . '/../..' . '/includes/Admin/Order.php',
-        'SpringDevs\\Subscription\\Admin\\Product' => __DIR__ . '/../..' . '/includes/Admin/Product.php',
-        'SpringDevs\\Subscription\\Admin\\Required' => __DIR__ . '/../..' . '/includes/Admin/Required.php',
-        'SpringDevs\\Subscription\\Admin\\Settings' => __DIR__ . '/../..' . '/includes/Admin/Settings.php',
-        'SpringDevs\\Subscription\\Admin\\Subscriptions' => __DIR__ . '/../..' . '/includes/Admin/Subscriptions.php',
-        'SpringDevs\\Subscription\\Ajax' => __DIR__ . '/../..' . '/includes/Ajax.php',
-        'SpringDevs\\Subscription\\Assets' => __DIR__ . '/../..' . '/includes/Assets.php',
-        'SpringDevs\\Subscription\\Frontend' => __DIR__ . '/../..' . '/includes/Frontend.php',
-        'SpringDevs\\Subscription\\Frontend\\ActionController' => __DIR__ . '/../..' . '/includes/Frontend/ActionController.php',
-        'SpringDevs\\Subscription\\Frontend\\Cart' => __DIR__ . '/../..' . '/includes/Frontend/Cart.php',
-        'SpringDevs\\Subscription\\Frontend\\Checkout' => __DIR__ . '/../..' . '/includes/Frontend/Checkout.php',
-        'SpringDevs\\Subscription\\Frontend\\Downloadable' => __DIR__ . '/../..' . '/includes/Frontend/Downloadable.php',
-        'SpringDevs\\Subscription\\Frontend\\MyAccount' => __DIR__ . '/../..' . '/includes/Frontend/MyAccount.php',
-        'SpringDevs\\Subscription\\Frontend\\Order' => __DIR__ . '/../..' . '/includes/Frontend/Order.php',
-        'SpringDevs\\Subscription\\Frontend\\Product' => __DIR__ . '/../..' . '/includes/Frontend/Product.php',
-        'SpringDevs\\Subscription\\Illuminate' => __DIR__ . '/../..' . '/includes/Illuminate.php',
-        'SpringDevs\\Subscription\\Illuminate\\Action' => __DIR__ . '/../..' . '/includes/Illuminate/Action.php',
-        'SpringDevs\\Subscription\\Illuminate\\AutoRenewal' => __DIR__ . '/../..' . '/includes/Illuminate/AutoRenewal.php',
-        'SpringDevs\\Subscription\\Illuminate\\Block' => __DIR__ . '/../..' . '/includes/Illuminate/Block.php',
-        'SpringDevs\\Subscription\\Illuminate\\Comments' => __DIR__ . '/../..' . '/includes/Illuminate/Comments.php',
-        'SpringDevs\\Subscription\\Illuminate\\Cron' => __DIR__ . '/../..' . '/includes/Illuminate/Cron.php',
-        'SpringDevs\\Subscription\\Illuminate\\Email' => __DIR__ . '/../..' . '/includes/Illuminate/Email.php',
-        'SpringDevs\\Subscription\\Illuminate\\Emails\\RenewReminder' => __DIR__ . '/../..' . '/includes/Illuminate/Emails/RenewReminder.php',
-        'SpringDevs\\Subscription\\Illuminate\\Emails\\StatusChangedAdmin' => __DIR__ . '/../..' . '/includes/Illuminate/Emails/StatusChangedAdmin.php',
-        'SpringDevs\\Subscription\\Illuminate\\Emails\\SubscriptionCancelled' => __DIR__ . '/../..' . '/includes/Illuminate/Emails/SubscriptionCancelled.php',
-        'SpringDevs\\Subscription\\Illuminate\\Emails\\SubscriptionExpired' => __DIR__ . '/../..' . '/includes/Illuminate/Emails/SubscriptionExpired.php',
-        'SpringDevs\\Subscription\\Illuminate\\Gateways\\Paypal\\Paypal' => __DIR__ . '/../..' . '/includes/Illuminate/Gateways/Paypal/Paypal.php',
-        'SpringDevs\\Subscription\\Illuminate\\Gateways\\Paypal\\Paypal_Blocks_Integration' => __DIR__ . '/../..' . '/includes/Illuminate/Gateways/Paypal/Paypal_Blocks_Integration.php',
-        'SpringDevs\\Subscription\\Illuminate\\Helper' => __DIR__ . '/../..' . '/includes/Illuminate/Helper.php',
-        'SpringDevs\\Subscription\\Illuminate\\Order' => __DIR__ . '/../..' . '/includes/Illuminate/Order.php',
-        'SpringDevs\\Subscription\\Illuminate\\Post' => __DIR__ . '/../..' . '/includes/Illuminate/Post.php',
-        'SpringDevs\\Subscription\\Illuminate\\Stripe' => __DIR__ . '/../..' . '/includes/Illuminate/Stripe.php',
-        'SpringDevs\\Subscription\\Installer' => __DIR__ . '/../..' . '/includes/Installer.php',
-        'SpringDevs\\Subscription\\Traits\\Email' => __DIR__ . '/../..' . '/includes/Traits/Email.php',
-        'SpringDevs\\Subscription\\Upgrade' => __DIR__ . '/../..' . '/includes/Upgrade.php',
-        'SpringDevs\\Subscription\\Utils\\Product' => __DIR__ . '/../..' . '/includes/Utils/Product.php',
-        'SpringDevs\\Subscription\\Utils\\ProductFactory' => __DIR__ . '/../..' . '/includes/Utils/ProductFactory.php',
-        'SpringDevs\\Subscription\\Utils\\SubscriptionProduct' => __DIR__ . '/../..' . '/includes/Utils/SubscriptionProduct.php',
     );
 
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInite99228cb41199c13de8801d4b68a8484::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInite99228cb41199c13de8801d4b68a8484::$prefixDirsPsr4;
-            $loader->classMap = ComposerStaticInite99228cb41199c13de8801d4b68a8484::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInit491aa1cb39e2cdddbda96b848f854796::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInit491aa1cb39e2cdddbda96b848f854796::$prefixDirsPsr4;
+            $loader->classMap = ComposerStaticInit491aa1cb39e2cdddbda96b848f854796::$classMap;
 
         }, null, ClassLoader::class);
     }
