@@ -3,7 +3,7 @@
         'name' => 'converswp/subscription',
         'pretty_version' => 'dev-main',
         'version' => 'dev-main',
-        'reference' => 'bca5a73eca58f6c131e38c713f8eea76cf038122',
+        'reference' => '4fdb740fcb5911226e8ae2502f2bb8832a55c0d2',
         'type' => 'wordpress-plugin',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -13,7 +13,7 @@
         'converswp/subscription' => array(
             'pretty_version' => 'dev-main',
             'version' => 'dev-main',
-            'reference' => 'bca5a73eca58f6c131e38c713f8eea76cf038122',
+            'reference' => '4fdb740fcb5911226e8ae2502f2bb8832a55c0d2',
             'type' => 'wordpress-plugin',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),
