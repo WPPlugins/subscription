@@ -11,14 +11,14 @@ class ComposerStaticInit491aa1cb39e2cdddbda96b848f854796
     );
 
     public static $prefixLengthsPsr4 = array (
-        'S' => 
+        'S' =>
         array (
             'SpringDevs\\Subscription\\' => 24,
         ),
     );
 
     public static $prefixDirsPsr4 = array (
-        'SpringDevs\\Subscription\\' => 
+        'SpringDevs\\Subscription\\' =>
         array (
             0 => __DIR__ . '/../..' . '/includes',
         ),
