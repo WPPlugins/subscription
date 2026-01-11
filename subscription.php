@@ -6,7 +6,7 @@
  * Plugin URI: https://wpsubscription.co/
  * Description: WPSubscription allow WooCommerce to enables recurring payments, subscriptions, and auto-renewals for digital and physical products. Supports Stripe, PayPal, Paddle, and more.
  *
- * Version: 1.8.15
+ * Version: 1.8.16
  *
  * Author: ConversWP
  * Author URI: https://wpsubscription.co/
@@ -50,7 +50,7 @@ final class Sdevs_Subscription {
 	 *
 	 * @var string
 	 */
-	const version = '1.8.15';
+	const version = '1.8.16';
 
 	/**
 	 * Holds various class instances
@@ -256,11 +256,13 @@ final class Sdevs_Subscription {
 	 */
 	public function localization_setup() {
 		// Explicitly load translations for local/custom installs.
+		/*
 		load_plugin_textdomain(
 			'subscription',
 			false,
 			dirname( plugin_basename( __FILE__ ) ) . '/languages'
 		);
+		*/
 	}
 
 	/**
