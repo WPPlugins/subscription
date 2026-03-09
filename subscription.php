@@ -1,12 +1,10 @@
 <?php
 /**
- * WPSubscription
- *
- * Plugin Name: Subscription for WooCommerce - WPSubscription
+ * Plugin Name: Subscription & Recurring Payment Plugin for WooCommerce
  * Plugin URI: https://wpsubscription.co/
  * Description: WPSubscription allow WooCommerce to enables recurring payments, subscriptions, and auto-renewals for digital and physical products. Supports Stripe, PayPal, Paddle, and more.
  *
- * Version: 1.8.20
+ * Version: 1.9.0
  *
  * Author: ConversWP
  * Author URI: https://wpsubscription.co/
@@ -50,7 +48,7 @@ final class Sdevs_Subscription {
 	 *
 	 * @var string
 	 */
-	const version = '1.8.20';
+	const VERSION = '1.9.0';
 
 	/**
 	 * Holds various class instances
@@ -124,7 +122,7 @@ final class Sdevs_Subscription {
 	 * @return void
 	 */
 	public function define_constants() {
-		define( 'WP_SUBSCRIPTION_VERSION', self::version );
+		define( 'WP_SUBSCRIPTION_VERSION', self::VERSION );
 		define( 'WP_SUBSCRIPTION_FILE', __FILE__ );
 		define( 'WP_SUBSCRIPTION_PATH', dirname( WP_SUBSCRIPTION_FILE ) );
 		define( 'WP_SUBSCRIPTION_INCLUDES', WP_SUBSCRIPTION_PATH . '/includes' );
@@ -255,14 +253,7 @@ final class Sdevs_Subscription {
 	 * since version 4.6, so manual loading is not required.
 	 */
 	public function localization_setup() {
-		// Explicitly load translations for local/custom installs.
-		/*
-		load_plugin_textdomain(
-			'subscription',
-			false,
-			dirname( plugin_basename( __FILE__ ) ) . '/languages'
-		);
-		*/
+		// WordPress auto-loads translations for plugins hosted on WordPress.org since v4.6.
 	}
 
 	/**
