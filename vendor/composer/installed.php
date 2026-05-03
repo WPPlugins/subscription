@@ -1,9 +1,9 @@
 <?php return array(
     'root' => array(
         'name' => 'converswp/subscription',
-        'pretty_version' => '1.9.4',
-        'version' => '1.9.4.0',
-        'reference' => '1fe63f74cacc86aa335c4c42b094d8f23751d47a',
+        'pretty_version' => '1.9.5',
+        'version' => '1.9.5.0',
+        'reference' => '584873af3e8836fdb62442b779fd4a9c89bee7b1',
         'type' => 'wordpress-plugin',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -11,9 +11,9 @@
     ),
     'versions' => array(
         'converswp/subscription' => array(
-            'pretty_version' => '1.9.4',
-            'version' => '1.9.4.0',
-            'reference' => '1fe63f74cacc86aa335c4c42b094d8f23751d47a',
+            'pretty_version' => '1.9.5',
+            'version' => '1.9.5.0',
+            'reference' => '584873af3e8836fdb62442b779fd4a9c89bee7b1',
             'type' => 'wordpress-plugin',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),
