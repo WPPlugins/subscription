@@ -1,4 +1,9 @@
 <?php
+/**
+ * Database and meta upgrade routines.
+ *
+ * @package SpringDevs\Subscription
+ */
 
 namespace SpringDevs\Subscription;
 
@@ -13,6 +18,9 @@ use SpringDevs\Subscription\Installer;
  */
 class Upgrade {
 
+	/**
+	 * Run the 1.1.0 data upgrade when the stored version is older.
+	 */
 	public function run() {
 		if ( version_compare( '1.1.0', get_option( 'subscrpt_version' ), '>' ) ) {
 
@@ -28,8 +36,12 @@ class Upgrade {
 		}
 	}
 
+	/**
+	 * Move legacy `subscrpt_general` product meta to `_subscrpt_meta`.
+	 */
 	public function move_product_meta() {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Intentional direct query; no core API covers it and the result must be current.
 		$products_meta = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$wpdb->postmeta} WHERE meta_key = %s", 'subscrpt_general' ) );
 		foreach ( $products_meta as $product_meta ) {
 			update_post_meta( $product_meta->post_id, '_subscrpt_meta', unserialize( $product_meta->meta_value ) );
@@ -47,11 +59,16 @@ class Upgrade {
 		}
 	}
 
+	/**
+	 * Migrate legacy subscription meta and order histories.
+	 */
 	public function update_subscription_meta() {
 		global $wpdb;
 
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Intentional direct query; no core API covers it and the result must be current.
 		$subscriptions_meta = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$wpdb->postmeta} WHERE meta_key = %s", '_subscrpt_order_general' ) );
 
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Intentional direct query; no core API covers it and the result must be current.
 		$histories = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$wpdb->postmeta} WHERE meta_key = %s", '_subscrpt_order_history' ) );
 
 		foreach ( $subscriptions_meta as $subscription_meta ) {
@@ -110,6 +127,7 @@ class Upgrade {
 					}
 
 					$history_table = $wpdb->prefix . 'subscrpt_order_relation';
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Intentional direct query; no core API covers it and the result must be current.
 					$wpdb->insert(
 						$history_table,
 						array(
@@ -126,8 +144,12 @@ class Upgrade {
 		}
 	}
 
+	/**
+	 * Rename legacy `subscrpt_activity` comment meta to `_subscrpt_activity`.
+	 */
 	public function update_comment_meta() {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Intentional direct query; no core API covers it and the result must be current.
 		$comments_meta = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$wpdb->commentmeta} WHERE meta_key = %s", 'subscrpt_activity' ) );
 		foreach ( $comments_meta as $comment_meta ) {
 			update_comment_meta( $comment_meta->comment_id, '_subscrpt_activity', $comment_meta->meta_value );

@@ -1,5 +1,153 @@
 *** WPSubscription Changelog ***
 
+2026-12-17 - version 2.6.3
+* New: The subscrpt_subscription_list_toolbar action adds controls to the subscription list toolbar.
+* Fix: Subscriptions renew from any paid order, not only a completed one.
+* Fix: WooCommerce Subscriptions products stay in the cart while a store migrates.
+
+2026-12-13 - version 2.6.2
+* Fix: Recurring coupon discount inflated when prices include tax.
+* Fix: Stripe renewals stuck in Pending payment.
+* Fix: PayPal charges now match the order's trial, discount and coupon.
+* Fix: Reactivating a subscription changed its payment dates.
+* Fix: Add-to-cart links with an unknown plan used the plain price.
+* Fix: Split-payment counting and trial pricing on variations.
+* Fix: Missing German strings added.
+
+2026-12-06 - version 2.6.1
+* new: A German translation now ships with the plugin, so a German store shows the subscription screens in German instead of English.
+* fix: Billing interval and free-trial text now reads correctly in the store's language, so a 2-month plan shows '2 Monate' in German instead of '2 monats'.
+* fix: The billing-length messages, such as the end date and the last-payment notice, now also appear in German on a German store.
+* fix: A recurring subscription no longer stops renewing and expires because of a leftover split-payment count on its product.
+* fix: Saving a variable product with no plan connected no longer turns its variations into subscriptions that renew daily.
+* fix: Cancelling a subscription in the admin no longer blanks the screen and loses the status change when an email customizer is active.
+
+2026-11-26 - version 2.6.0
+* new: Subscriptions paid with WooCommerce PayPal Payments now renew automatically with the payment method PayPal saved at checkout.
+* new: Paystack is now listed on the Integrations page as a Pro payment gateway with automatic recurring payments.
+* fix: Turning off auto renewal now stays off, and the next renewal no longer switches it back on.
+* fix: Early renewals paid with Stripe are now charged automatically instead of sending the customer to the pay page.
+* fix: A renewal that has already been paid no longer shows a 'Please pay now' notice.
+* fix: A subscription restored from the trash comes back with its previous status instead of as a draft.
+
+2026-11-23 - version 2.5.3
+* new: Change a subscription's next payment date from the subscription page.
+* fix: PayPal now works for orders with a subscription and regular products together.
+* fix: PayPal subscriptions with a free trial work again.
+* fix: PayPal now charges the plan the customer picked.
+* fix: PayPal renewals and refunds are now recorded correctly.
+
+2026-11-11 - version 2.5.2
+* fix: Subscription requests in My Account and the admin list now verify the post type and action name before acting.
+* fix: Retention offers can only be claimed once per subscription, and only while it is active or pending cancellation.
+* fix: The PayPal order-received page now validates that the returned subscription or token belongs to the order before marking it paid.
+* fix: My Account subscription actions now check the subscription status and refuse actions that don't apply.
+* fix: PayPal webhooks, guest checkout, subscription-driven role changes and unpaid activations are now more strictly verified.
+* fix: PayPal API errors now include the detailed reason in the WooCommerce log, and retried block checkouts no longer create duplicate subscriptions.
+
+2026-11-08 - version 2.5.1
+* fix: Customers who pay an early renewal with Google Pay are no longer charged twice or left with a duplicate subscription.
+* fix: Minor bug fixes and improvements.
+
+2026-10-25 - version 2.5.0
+* new: Subscription boxes are added! Take a first look at the new Boxes screen (selling boxes needs WPSubscription Pro).
+* new: Choose from seven ready-made purchase option designs, match them to your brand colours with a live preview, and give any product its own look.
+* new: Make a plan stand out with a ribbon like "Most popular", a list of what's included and a "learn more" link, show each delivery's own price and saving, and let customers pick options like size or colour with simple buttons.
+* new: WPSubscription screens now show only WPSubscription notices, and the dashboard tells you what is new in each release.
+* new: A customer who adds a different subscription is asked whether to switch, instead of being blocked.
+* improved: Customers can choose a plan using just their keyboard.
+* improved: Pay-in-instalments options are easier to understand.
+* improved: When a renewal order can't be created, the subscription's history and the WooCommerce log now say why.
+* improved: A product with a single purchase option no longer shows a radio button or indents its content.
+* fix: Customers who cancel keep their subscription until the end of the time they already paid for.
+* fix: Cancellation notices show the time in your store's own time zone.
+* fix: Customers no longer get a "Subscription saved" email when they cancel right after closing the cancellation survey.
+* fix: How often a subscription renews, like "every month", now shows in the customer's language on the block cart and checkout.
+* fix: Pay-in-instalments plans follow their own terms, not the product's old split-payment settings, and no longer charge tax twice.
+* fix: The discount badge now updates when a customer switches billing options, like monthly to yearly.
+* fix: The Shop page no longer shows a JavaScript error when Variation Swatches is active.
+* fix: Renewals no longer break the site when the WooCommerce Stripe plugin is turned off.
+
+2026-10-08 - version 2.4.0
+* new: Pause subscriptions automatically when a product runs low on stock and resume them when stock recovers, with a new customer email and settings under Settings > Renewals > Stock Management.
+* new: Multilingual support: WPSubscription is now fully translatable and works with WPML and Polylang, including plans on translated products, translatable plan names and customer emails sent in the language the customer bought in.
+* improved: Dates throughout the plugin now use the site language's month names.
+
+2026-10-06 - version 2.3.0
+* new: The cancellation retention offer can be a flat amount in the store currency, as well as a percentage.
+* new: Early Renew button visibility settings: always, a set number of days before the next payment, from a day of the month, or when a percentage of the billing cycle is left.
+* new: Turn customer cancellation on or off from the Plans page and from plan mode in the product editor.
+* fix: Early renewal no longer shortens the billing cycle. The next payment date now moves forward from the date that was already due.
+* fix: Cancelled and expired subscriptions no longer show a next payment date, a "First Billing" label or an auto-renewal toggle.
+* fix: Customers can cancel plan subscriptions. The Cancel button was missing.
+
+2026-10-01 - version 2.2.0
+* new: Subscription products are marked with an icon in the WooCommerce products list.
+* new: Reorder plan durations and products by drag and drop, with keyboard support.
+* new: Install and activate the Stripe gateway from the Stripe Auto Renewal setting.
+* new: License settings to choose whether renewals keep the existing license key or issue a new one.
+* fix: Integration cards show installed but inactive plugins as Inactive, with an Activate button.
+* fix: Installing a payment gateway that is already installed but inactive no longer fails.
+
+2026-09-29 - version 2.1.0
+* new: Quickly update connected product prices of a plan.
+* improved: Managing plan products.
+* improved: Cart limitations.
+
+2026-09-14 - version 2.0.0
+* new: Plans. Build reusable plans with multiple durations.
+* new: Connect a plan to products, or create one from the product editor.
+* new: One-time purchase option on products.
+* new: Redesigned setup wizard.
+* new: Overview dashboard.
+* new: Edit cancellation reasons without Pro.
+* improved: Filterable integrations page.
+* improved: Simpler settings page.
+* improved: Consistent admin page headers.
+
+2026-08-30 - version 1.11.2
+* new: Relative ordering of renewal orders.
+* fix: Subscription list filters.
+* fix: Guest account reusable token issue.
+* fix: PHP compatibility issue.
+* fix: Subscription details error on My Account page.
+
+2026-08-23 - version 1.11.1
+* fix: Guest account creation.
+* fix: Guest checkout error.
+* fix: Email templates.
+
+2026-08-16 - version 1.11.0
+* fix: Renewal time anchoring.
+* fix: Renewals were delaying by 1/2 days.
+* fix: Discounted amount was not showing properly.
+* fix: Playground resource error.
+
+2026-08-02 - version 1.10.9
+* fix: Stripe renewal error while adding payment information.
+
+2026-07-19 - version 1.10.8
+* fix: Email error due to missing subscriptions.
+* fix: Incorrect subscription dates.
+
+2026-07-12 - version 1.10.7
+* fix: Add to cart validation.
+* fix: Admin table paginations.
+* fix: Subscription expired email timing.
+
+2026-07-05 - version 1.10.6
+* new: Subscription cancellation feedback.
+* fix: Subscription status change cron.
+
+2026-06-28 - version 1.10.5
+* new: Subscription details page.
+* new: Subscription Upgrade/Downgrade settings.
+* fix: PayPal webhook retry.
+* update: WP.Org plugin description.
+
+2026-06-22 - version 1.10.4
+* security: chart.js asset loading.
+
 2026-06-21 - version 1.10.3
 * fix: Admin headers.
 * fix: Subscription status badges.

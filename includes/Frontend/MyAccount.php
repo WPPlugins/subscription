@@ -1,4 +1,9 @@
 <?php
+/**
+ * My Account subscriptions endpoint and views.
+ *
+ * @package SpringDevs\Subscription
+ */
 
 namespace SpringDevs\Subscription\Frontend;
 
@@ -76,13 +81,19 @@ class MyAccount {
 	/**
 	 * Display Subscription Content.
 	 *
-	 * @param Int $id Post ID.
+	 * @param int $id Post ID.
 	 */
-	public function view_subscrpt_content( int $id ) {
+	public function view_subscrpt_content( $id ) {
+		$id = absint( $id ); // typecast to int.
+
 		$subs_post       = get_post( $id );
 		$author_id       = $subs_post ? (int) $subs_post->post_author : 0;
 		$current_user_id = get_current_user_id();
 		$user_is_admin   = current_user_can( 'manage_options' );
+
+		if ( ! $subs_post || 'subscrpt_order' !== $subs_post->post_type ) {
+			return wp_safe_redirect( '/404' );
+		}
 
 		if ( ! $user_is_admin && (int) $author_id !== (int) $current_user_id ) {
 			return wp_safe_redirect( '/404' );
@@ -111,22 +122,18 @@ class MyAccount {
 		$start_date = ! empty( $start_date ) ? wp_date( 'F j, Y', strtotime( $start_date ) ) : '-';
 
 		$next_date = $subscription_data['next_date'] ?? '';
-		$next_date = ! empty( $next_date ) ? wp_date( 'F j, Y', strtotime( $next_date ) ) : '-';
+		$next_date = ! empty( $next_date ) && Helper::has_next_payment( $status ) ? wp_date( 'F j, Y', strtotime( $next_date ) ) : '-';
 
 		$trial      = get_post_meta( $id, '_subscrpt_trial', true );
 		$trial_mode = get_post_meta( $id, '_subscrpt_trial_mode', true );
 
-		$quantity       = (int) $order_item->get_quantity();
-		$price          = (float) ( $subscription_data['price'] ?? 0 ) * max( 1, $quantity );
-		$price_excl_tax = (float) $order_item->get_total();
-		$tax_amount     = (float) $order_item->get_total_tax();
+		// Undiscounted subtotal, the discount that recurs, tax on the discounted amount, and the renewal total.
+		$display_totals = Helper::get_subscription_display_totals( $id, $order_item );
 
-		if ( $tax_amount > 0 ) {
-			$price = $price_excl_tax + $tax_amount;
-			$price = number_format( (float) $price, 2, '.', '' );
-		} else {
-			$tax_amount = 0;
-		}
+		$price          = $display_totals['total'];
+		$price_excl_tax = $display_totals['full_excl'];
+		$tax_amount     = $display_totals['tax'];
+		$discount       = $display_totals['discount'];
 
 		$is_grace_period = isset( $subscription_data['grace_period'] );
 		$grace_remaining = $subscription_data['grace_period']['remaining_days'] ?? 0;
@@ -138,7 +145,7 @@ class MyAccount {
 
 		if ( 'cancelled' !== $status ) {
 			if ( in_array( $status, array( 'pending', 'active', 'on_hold' ), true ) && $user_cancel ) {
-				$label = __( 'Cancel', 'subscription' );
+				$label = _x( 'Cancel', 'end a subscription', 'subscription' );
 				$label = apply_filters( 'subscrpt_split_payment_button_text', $label, 'cancel', $id, $status );
 
 				$action_buttons['cancel'] = array(
@@ -146,7 +153,7 @@ class MyAccount {
 					'label' => $label,
 					'class' => 'cancel',
 				);
-			} elseif ( trim( $status ) === trim( 'pe_cancelled' ) ) {
+			} elseif ( trim( $status ) === trim( 'pe_cancelled' ) && ActionController::can_reactivate( (int) $id ) ) {
 				$label = __( 'Reactivate', 'subscription' );
 				$label = apply_filters( 'subscrpt_split_payment_button_text', $label, 'reactivate', $id, $status );
 
@@ -183,7 +190,16 @@ class MyAccount {
 
 		$saved_methods = wc_get_customer_saved_methods_list( get_current_user_id() );
 		$has_methods   = isset( $saved_methods['cc'] );
-		if ( $has_methods && $renewal_setting && class_exists( 'WC_Stripe' ) && $order && 'stripe' === $order->get_payment_method() ) {
+		/**
+		 * Filters whether the customer can turn auto-renewal on and off for this subscription.
+		 *
+		 * @param bool           $supported       Whether the order's gateway renews automatically. Stripe only by default.
+		 * @param \WC_Order|false $order           The subscription's latest order.
+		 * @param int            $subscription_id Subscription ID.
+		 */
+		$toggle_supported = (bool) apply_filters( 'subscrpt_auto_renew_toggle_supported', class_exists( 'WC_Stripe' ) && $order && 'stripe' === $order->get_payment_method(), $order, $id );
+
+		if ( $has_methods && $renewal_setting && $order && $toggle_supported ) {
 			// Check maximum payment limit for auto-renewal buttons too
 			if ( ! subscrpt_is_max_payments_reached( $id ) ) {
 				if ( ! $is_auto_renew ) {
@@ -214,6 +230,11 @@ class MyAccount {
 
 		$action_buttons = apply_filters( 'subscrpt_single_action_buttons', $action_buttons, $id, $subscrpt_nonce, $status );
 
+		// Nothing renews once a subscription has ended, so drop the auto-renewal toggle — Pro adds it through the filter too.
+		if ( ! Helper::has_next_payment( $status ) ) {
+			unset( $action_buttons['auto-renew-on'], $action_buttons['auto-renew-off'] );
+		}
+
 		wc_get_template(
 			'myaccount/single.php',
 			array(
@@ -233,6 +254,7 @@ class MyAccount {
 				'price'           => $price,
 				'price_excl_tax'  => $price_excl_tax,
 				'tax'             => $tax_amount,
+				'discount'        => $discount,
 				'user_cancel'     => $user_cancel,
 				'action_buttons'  => $action_buttons,
 				'wp_button_class' => wc_wp_theme_get_element_class_name( 'button' ) ? ' ' . wc_wp_theme_get_element_class_name( 'button' ) : '',
@@ -307,7 +329,7 @@ class MyAccount {
 			'posts_per_page' => 10,
 			'paged'          => $current_page,
 			'post_type'      => 'subscrpt_order',
-			'post_status'    => array( 'pending', 'active', 'on_hold', 'cancelled', 'expired', 'pe_cancelled' ),
+			'post_status'    => array( 'pending', 'active', 'on_hold', 'cancelled', 'expired', 'pe_cancelled', 'completed' ),
 		);
 
 		$postslist = new \WP_Query( $args );

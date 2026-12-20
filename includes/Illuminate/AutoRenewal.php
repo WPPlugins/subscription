@@ -1,4 +1,9 @@
 <?php
+/**
+ * Renewal order adjustments and grace period handling.
+ *
+ * @package SpringDevs\Subscription
+ */
 
 namespace SpringDevs\Subscription\Illuminate;
 
@@ -40,7 +45,7 @@ class AutoRenewal {
 		}
 
 		if ( ! $product ) {
-			if ( ! is_admin() ) {
+			if ( ! is_admin() && WC()->session ) {
 				wc_add_notice( __( 'Subscription early renewal order creation failed due to product deletion !', 'subscription' ), 'error' );
 			}
 			return false;
@@ -49,7 +54,7 @@ class AutoRenewal {
 		if ( $product->is_type( 'variable' ) ) {
 			$product = wc_get_product( $product->get_meta( '_subscrpt_convertation_default_variation_for_renewal', true ) );
 			if ( ! $product ) {
-				if ( ! is_admin() ) {
+				if ( ! is_admin() && WC()->session ) {
 					wc_add_notice( __( 'Subscription early renewal order creation failed due to product deletion !', 'subscription' ), 'error' );
 				}
 				return false;
@@ -101,9 +106,16 @@ class AutoRenewal {
 	 * @param int $subscription_id Subscription ID.
 	 */
 	public function after_subscription_expired( $subscription_id ) {
+		// A recurring subscription whose billing length is paid has run its term:
+		// it ends here, which is not a failed renewal.
+		if ( subscrpt_is_billing_length_reached( $subscription_id ) ) {
+			self::note_billing_length_ended( $subscription_id );
+			return;
+		}
+
 		// Check if maximum payment limit has been reached
 		if ( subscrpt_is_max_payments_reached( $subscription_id ) ) {
-			error_log( "WPS: Maximum payment limit reached for subscription #{$subscription_id}. Auto-renewal cancelled." );
+			Helper::record_renewal_failure( $subscription_id, __( 'The subscription reached its maximum number of payments, so it was not renewed.', 'subscription' ) );
 			return;
 		}
 
@@ -120,11 +132,40 @@ class AutoRenewal {
 	}
 
 	/**
+	 * Note on a subscription that it ended because its billing length is paid.
+	 *
+	 * @param int $subscription_id Subscription ID.
+	 */
+	private static function note_billing_length_ended( $subscription_id ) {
+		$comment_id = wp_insert_comment(
+			array(
+				'comment_author'  => 'Subscription for WooCommerce',
+				'comment_content' => sprintf(
+					/* translators: %d: number of payments in the billing length. */
+					__( 'Subscription ended after its billing length of %d payments. It will not renew.', 'subscription' ),
+					(int) subscrpt_get_billing_length( $subscription_id )
+				),
+				'comment_post_ID' => $subscription_id,
+				'comment_type'    => 'order_note',
+			)
+		);
+		update_comment_meta( $comment_id, '_subscrpt_activity', 'Billing Length Reached' );
+		update_comment_meta( $comment_id, '_subscrpt_activity_type', 'billing_length_reached' );
+	}
+
+	/**
 	 * Maybe run grace period hook.
+	 *
+	 * A subscription that expired at the end of its billing length owes nothing,
+	 * so it gets no grace period.
 	 *
 	 * @param int $subscription_id Subscription ID.
 	 */
 	public function maybe_trigger_grace_start_hook( $subscription_id ) {
+		if ( subscrpt_is_billing_length_reached( $subscription_id ) ) {
+			return;
+		}
+
 		$default_grace_period = get_option( 'subscrpt_default_payment_grace_period', '7' );
 		if ( (int) $default_grace_period <= 0 ) {
 			return;

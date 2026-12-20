@@ -1,4 +1,9 @@
 <?php
+/**
+ * Scheduled subscription tasks.
+ *
+ * @package SpringDevs\Subscription
+ */
 
 namespace SpringDevs\Subscription\Illuminate;
 
@@ -13,11 +18,11 @@ class Cron {
 	 * Initialize the class.
 	 */
 	public function __construct() {
-		add_action( 'subscrpt_hourly_cron', array( $this, 'hourly_cron_task' ) );
+		add_action( 'subscrpt_hourly_cron', [ $this, 'hourly_cron_task' ] );
 
 		// ? Dev Note: This is a backward compatibility measure. Remove following action and maybe_reschedule_cron() method after 1 Jan, 2027.
 		// Safety net: if the old WP-Cron event fires before migration clears it, still process subscriptions.
-		add_action( 'subscrpt_daily_cron', array( $this, 'hourly_cron_task' ) );
+		add_action( 'subscrpt_daily_cron', [ $this, 'hourly_cron_task' ] );
 		$this->maybe_reschedule_cron();
 	}
 
@@ -53,43 +58,49 @@ class Cron {
 	 * Run hourly cron task to check if subscriptions have expired.
 	 */
 	public function hourly_cron_task() {
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Public hook name kept for backward compatibility; renaming it would break existing listeners.
 		do_action( 'before_subscription_update_cron' );
 
 		$this->update_subscription_statusses();
 
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Public hook name kept for backward compatibility; renaming it would break existing listeners.
 		do_action( 'after_subscription_update_cron' );
 	}
 
 	/**
-	 * Update subscription statuses.
+	 * Expire active subscriptions whose term has ended.
+	 *
+	 * Pending cancellations (`pe_cancelled`) are handled separately by
+	 * {@see Cancellation}, not here.
 	 */
 	public function update_subscription_statusses() {
-		$args = array(
+		$args = [
 			'post_type'   => 'subscrpt_order',
-			'post_status' => array( 'active', 'pe_cancelled' ),
+			'post_status' => [ 'active' ],
 			'fields'      => 'ids',
-			'meta_query'  => array(
+			// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Required for this lookup.
+			'meta_query'  => [
 				'relation' => 'OR',
-				array(
+				[
 					'key'     => '_subscrpt_next_date',
 					'value'   => time(),
 					'compare' => '<=',
-				),
-				array(
+				],
+				[
 					'relation' => 'AND',
-					array(
+					[
 						'key'     => '_subscrpt_trial',
 						'value'   => null,
 						'compare' => '!=',
-					),
-					array(
+					],
+					[
 						'key'     => '_subscrpt_start_date',
 						'value'   => time(),
 						'compare' => '<=',
-					),
-				),
-			),
-		);
+					],
+				],
+			],
+		];
 
 		$expired_subscriptions = get_posts( $args );
 
@@ -97,11 +108,17 @@ class Cron {
 			// Initialize WooCommerce mailer before processing
 			if ( function_exists( 'WC' ) && WC()->mailer() ) {
 				foreach ( $expired_subscriptions as $subscription ) {
-					if ( 'pe_cancelled' === get_post_status( $subscription ) ) {
-						Action::status( 'cancelled', $subscription );
-					} else {
-						Action::status( 'expired', $subscription );
+					/**
+					 * Filter whether the cron expires a subscription whose due date passed.
+					 *
+					 * @param bool $should_expire   Whether to expire it.
+					 * @param int  $subscription_id Subscription ID.
+					 */
+					if ( ! apply_filters( 'subscrpt_should_expire_subscription', true, $subscription ) ) {
+						continue;
 					}
+
+					Action::status( 'expired', $subscription );
 				}
 			}
 		}

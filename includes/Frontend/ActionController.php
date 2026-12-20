@@ -1,9 +1,14 @@
 <?php
-
+/**
+ * Handles subscription actions requested from the My Account area.
+ *
+ * @package SpringDevs\Subscription
+ */
 
 namespace SpringDevs\Subscription\Frontend;
 
 use SpringDevs\Subscription\Illuminate\Action;
+use SpringDevs\Subscription\Illuminate\Cancellation;
 use SpringDevs\Subscription\Illuminate\Helper;
 use SpringDevs\Subscription\Illuminate\Subscription\Subscription;
 
@@ -48,8 +53,9 @@ class ActionController {
 		$author_id       = $subs_post ? (int) $subs_post->post_author : 0;
 		$current_user_id = get_current_user_id();
 		$user_is_admin   = current_user_can( 'manage_options' );
+		$is_subscription = $subs_post && 'subscrpt_order' === $subs_post->post_type;
 
-		if ( ! $user_is_admin && (int) $author_id !== (int) $current_user_id ) {
+		if ( ! $is_subscription || ( ! $user_is_admin && (int) $author_id !== (int) $current_user_id ) ) {
 			$error_notice = __( "You don't have permission to modify this subscription. If you believe this is an error, please contact support.", 'subscription' );
 			wc_add_notice( $error_notice, 'error' );
 
@@ -60,6 +66,21 @@ class ActionController {
 
 		// Get view subscription endpoint slug.
 		$view_subs_endpoint = Subscription::get_user_endpoint( 'view_subs' );
+
+		// Each action the controller runs itself applies only from the statuses its button shows for.
+		$allowed_statuses = self::allowed_statuses( $action );
+		if ( null !== $allowed_statuses && ! in_array( get_post_status( $subscrpt_id ), $allowed_statuses, true ) ) {
+			wc_add_notice( __( 'This action is not available for this subscription.', 'subscription' ), 'error' );
+			wp_safe_redirect( wc_get_endpoint_url( $view_subs_endpoint, $subscrpt_id, wc_get_page_permalink( 'myaccount' ) ) );
+			exit;
+		}
+
+		// Reactivate keeps the current billing period, so it is offered only while that period lasts.
+		if ( 'reactivate' === $action && ! self::can_reactivate( (int) $subscrpt_id ) ) {
+			wc_add_notice( __( 'The billing period of this subscription has ended, so it can no longer be reactivated. Please purchase the subscription again to continue.', 'subscription' ), 'error' );
+			wp_safe_redirect( wc_get_endpoint_url( $view_subs_endpoint, $subscrpt_id, wc_get_page_permalink( 'myaccount' ) ) );
+			exit;
+		}
 
 		// Check maximum payment limit for renewal-related actions (including early renewal)
 		$renewal_actions = apply_filters( 'subscrpt_renewal_actions', array( 'renew', 'renew-on', 'early-renew' ) );
@@ -74,7 +95,7 @@ class ActionController {
 		} elseif ( 'cancelled' === $action ) {
 			$status      = get_post_status( $subscrpt_id );
 			$user_cancel = get_post_meta( $subscrpt_id, '_subscrpt_user_cancel', true );
-			if ( 'no' === $user_cancel ) {
+			if ( ! Helper::can_user_cancel( $user_cancel ) ) {
 				return;
 			} elseif ( 'active' === $status ) {
 				Action::status( 'pe_cancelled', $subscrpt_id );
@@ -90,6 +111,13 @@ class ActionController {
 		} elseif ( 'renew' === $action && subscrpt_is_auto_renew_enabled() ) {
 			Helper::create_renewal_order( $subscrpt_id );
 		} else {
+			// Only actions someone registered are passed on to listeners.
+			if ( ! in_array( $action, self::forwarded_actions(), true ) ) {
+				wc_add_notice( __( 'This action is not available for this subscription.', 'subscription' ), 'error' );
+				wp_safe_redirect( wc_get_endpoint_url( $view_subs_endpoint, $subscrpt_id, wc_get_page_permalink( 'myaccount' ) ) );
+				exit;
+			}
+
 			// Safety check: If this is any kind of renewal action and limit is reached, block it
 			if ( subscrpt_is_max_payments_reached( $subscrpt_id ) &&
 				( strpos( $action, 'renew' ) !== false || strpos( $action, 'renewal' ) !== false ) ) {
@@ -102,6 +130,76 @@ class ActionController {
 		}
 		wp_safe_redirect( wc_get_endpoint_url( $view_subs_endpoint, $subscrpt_id, wc_get_page_permalink( 'myaccount' ) ) );
 		exit;
+	}
+
+	/**
+	 * Actions passed on through `subscrpt_execute_actions`.
+	 *
+	 * Any other action string a request carries is refused before it reaches
+	 * listeners. The defaults are the actions add-ons handle today.
+	 *
+	 * @return string[]
+	 */
+	public static function forwarded_actions(): array {
+		/**
+		 * Filters the customer actions passed on through `subscrpt_execute_actions`.
+		 *
+		 * Add the action name a My Account button sends. Its listener still checks
+		 * the subscription's state before acting.
+		 *
+		 * @param string[] $actions Action names.
+		 */
+		return (array) apply_filters( 'subscrpt_customer_actions', array( 'early-renew', 'cancel-downgrade', 'box-skip' ) );
+	}
+
+	/**
+	 * Statuses a subscription must be in for an action this controller runs itself.
+	 *
+	 * Mirrors the buttons on the subscription page. Actions handled elsewhere,
+	 * through `subscrpt_execute_actions`, return null and check their own state.
+	 *
+	 * @param string $action Action name.
+	 *
+	 * @return string[]|null
+	 */
+	public static function allowed_statuses( string $action ): ?array {
+		$running = array( 'pending', 'active', 'on_hold', 'on-hold' );
+
+		$map = array(
+			'cancelled'  => $running,
+			'reactivate' => array( 'pe_cancelled' ),
+			'renew'      => array( 'expired' ),
+			'renew-on'   => array_merge( $running, array( 'pe_cancelled' ) ),
+			'renew-off'  => array_merge( $running, array( 'pe_cancelled' ) ),
+		);
+
+		return $map[ $action ] ?? null;
+	}
+
+	/**
+	 * Whether a pending cancellation can still be reactivated.
+	 *
+	 * Reactivating keeps the dates already paid for, so it is available only until
+	 * the billing period ends or the scheduled cancellation time arrives.
+	 *
+	 * @param int $subscription_id Subscription ID.
+	 *
+	 * @return bool
+	 */
+	public static function can_reactivate( int $subscription_id ): bool {
+		if ( 'pe_cancelled' !== get_post_status( $subscription_id ) ) {
+			return false;
+		}
+
+		$now       = time();
+		$next_date = (int) get_post_meta( $subscription_id, '_subscrpt_next_date', true );
+		$cancel_at = (int) get_post_meta( $subscription_id, Cancellation::CANCEL_AT_META, true );
+
+		if ( $next_date > 0 && $next_date <= $now ) {
+			return false;
+		}
+
+		return ! ( $cancel_at > 0 && $cancel_at <= $now );
 	}
 
 	/**
@@ -128,7 +226,12 @@ class ActionController {
 			array( 'renew_subscrpt' => true )
 		);
 
-		wc_add_notice( get_option( 'subscrpt_manual_renew_cart_notice' ), 'success' );
+		// Empty unless the store set one, and wc_add_notice( '' ) renders an empty
+		// green box rather than nothing, so only add it when there is a message.
+		$cart_notice = subscrpt_get_manual_renew_cart_notice();
+		if ( '' !== $cart_notice ) {
+			wc_add_notice( $cart_notice, 'success' );
+		}
 		$this->redirect( wc_get_cart_url() );
 	}
 

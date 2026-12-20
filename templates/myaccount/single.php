@@ -1,8 +1,4 @@
 <?php
-// Exit if accessed directly.
-if ( ! defined( 'ABSPATH' ) ) {
-	exit;
-}
 /**
  * Single subscription page
  *
@@ -17,11 +13,21 @@ if ( ! defined( 'ABSPATH' ) ) {
  * @var array $action_buttons
  * @var bool $is_grace_period
  * @var int $grace_remaining
+ * @var float $price Renewal total, after any discount that recurs.
+ * @var float $price_excl_tax Renewal subtotal before discount and tax.
+ * @var float $tax Tax on the discounted renewal amount.
+ * @var float $discount Discount that applies to each renewal. 0 when none recurs.
  *
  * This template can be overridden by copying it to <your_theme>/subscription/myaccount/single.php
  *
  * @package SpringDevs\Subscription
  */
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Included inside a function or method; these variables are local to it.
+
+// Exit if accessed directly.
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
 
 use SpringDevs\Subscription\Illuminate\Helper;
 
@@ -33,6 +39,7 @@ if ( ! get_the_title( $id ) ) {
 	return;
 }
 
+// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Public hook name kept for backward compatibility; renaming it would break existing listeners.
 do_action( 'before_single_subscrpt_content', $id );
 ?>
 <style>
@@ -45,6 +52,12 @@ do_action( 'before_single_subscrpt_content', $id );
 		display: flex;
 		flex-wrap: wrap;
 		gap: 10px;
+	}
+	.product-name .subscrpt-plan-term {
+		display: block;
+		margin-top: 4px;
+		font-size: 13px;
+		color: #6b7280;
 	}
 </style>
 <table class="woocommerce-table woocommerce-table--order-details shop_table order_details subscription_details">
@@ -89,7 +102,7 @@ do_action( 'before_single_subscrpt_content', $id );
 		<?php if ( null != $trial && 'off' !== $trial ) : ?>
 		<tr>
 			<td><?php esc_html_e( 'Trial', 'subscription' ); ?></td>
-			<td><?php echo esc_html( $trial ); ?></td>
+			<td><?php echo esc_html( Helper::trial_phrase( $trial ) ); ?></td>
 		</tr>
 		<?php endif; ?>
 		<tr>
@@ -99,6 +112,8 @@ do_action( 'before_single_subscrpt_content', $id );
 				esc_html_e( 'Start date', 'subscription' );
 			} elseif ( 'extended' === $trial_mode ) {
 				esc_html_e( 'Trial End & Subscription Start', 'subscription' );
+			} elseif ( ! Helper::has_next_payment( $status ) ) {
+				esc_html_e( 'Trial End', 'subscription' );
 			} else {
 				esc_html_e( 'Trial End & First Billing', 'subscription' );
 			}
@@ -106,11 +121,11 @@ do_action( 'before_single_subscrpt_content', $id );
 			</td>
 			<td><?php echo esc_html( $start_date ); ?></td>
 		</tr>
-		<?php if ( null == $trial || in_array( $trial_mode, array( 'off', 'extended' ), true ) ) : ?>
+		<?php if ( ( null == $trial || in_array( $trial_mode, array( 'off', 'extended' ), true ) ) && get_post_meta( $id, '_subscrpt_next_date', true ) && Helper::has_next_payment( $status ) ) : ?>
 			<tr>
 				<td>
 				<?php
-					esc_html_e( 'Next payment date', 'subscription' );
+					echo esc_html( subscrpt_get_next_date_label( $id, __( 'Next payment date', 'subscription' ) ) );
 				?>
 				</td>
 				<td>
@@ -129,7 +144,7 @@ do_action( 'before_single_subscrpt_content', $id );
 
 		// Get Payment Type and Access Duration Information
 		$payment_type = $product_id ? get_post_meta( $product_id, '_subscrpt_payment_type', true ) : 'recurring';
-		$payment_type = $payment_type ?: 'recurring'; // Default to recurring if empty
+		$payment_type = $payment_type ? $payment_type : 'recurring'; // Default to recurring if empty
 
 		// Also check subscription's own meta data
 		$subscription_payment_type = get_post_meta( $id, '_subscrpt_payment_type', true );
@@ -160,9 +175,16 @@ do_action( 'before_single_subscrpt_content', $id );
 			$max_payments = $subscription_max_payments;
 		}
 
-		// Final fallback: Infer payment type from max_payments if not explicitly set
-		if ( ( empty( $payment_type ) || 'recurring' === $payment_type ) && $max_payments > 0 ) {
+		// Final fallback: Infer payment type from max_payments if not explicitly set.
+		// A billing length caps a recurring subscription; it is not a split payment.
+		if ( ( empty( $payment_type ) || 'recurring' === $payment_type ) && $max_payments > 0 && ! subscrpt_get_billing_length( $id ) ) {
 			$payment_type = 'split_payment';
+		}
+
+		// Plan subscriptions carry their own terms, not the product's classic meta.
+		if ( get_post_meta( $id, '_subscrpt_plan_id', true ) ) {
+			$payment_type = subscrpt_get_payment_type( $id );
+			$max_payments = subscrpt_get_max_payments( $id );
 		}
 
 		// Ensure max_payments is properly set for display
@@ -190,7 +212,7 @@ do_action( 'before_single_subscrpt_content', $id );
 				<!-- DEBUG: Show raw values -->
 				<!-- <small style="color: #666; font-size: 11px; display: block;">
 					Debug: Product ID: <?php echo esc_html( $product_id ); ?>, 
-					Variation ID: <?php echo esc_html( $variation_id ?: 'None' ); ?>, 
+					Variation ID: <?php echo esc_html( $variation_id ? $variation_id : 'None' ); ?>, 
 					Type: <?php echo esc_html( $payment_type ); ?>, 
 					Max: <?php echo esc_html( $max_payments ); ?>
 				</small> -->
@@ -200,9 +222,23 @@ do_action( 'before_single_subscrpt_content', $id );
 		<!-- Access Duration Information for Split Payments -->
 		<?php if ( 'split_payment' === $payment_type && $max_payments > 0 ) : ?>
 			<?php
-			$access_ends_timing   = get_post_meta( $product_id, '_subscrpt_access_ends_timing', true ) ?: 'after_full_duration';
-			$custom_duration_time = get_post_meta( $product_id, '_subscrpt_custom_access_duration_time', true ) ?: 1;
-			$custom_duration_type = get_post_meta( $product_id, '_subscrpt_custom_access_duration_type', true ) ?: 'months';
+			// Plan subscriptions store access-ends on the subscription; classic ones on
+			// the product. Prefer the subscription meta, fall back to the product.
+			$access_ends_timing = get_post_meta( $id, '_subscrpt_access_ends_timing', true );
+			if ( ! $access_ends_timing ) {
+				$product_access_ends_timing = get_post_meta( $product_id, '_subscrpt_access_ends_timing', true );
+				$access_ends_timing         = $product_access_ends_timing ? $product_access_ends_timing : 'after_full_duration';
+			}
+			$custom_duration_time = get_post_meta( $id, '_subscrpt_custom_access_duration_time', true );
+			if ( ! $custom_duration_time ) {
+				$product_duration_time = get_post_meta( $product_id, '_subscrpt_custom_access_duration_time', true );
+				$custom_duration_time  = $product_duration_time ? $product_duration_time : 1;
+			}
+			$custom_duration_type = get_post_meta( $id, '_subscrpt_custom_access_duration_type', true );
+			if ( ! $custom_duration_type ) {
+				$product_duration_type = get_post_meta( $product_id, '_subscrpt_custom_access_duration_type', true );
+				$custom_duration_type  = $product_duration_type ? $product_duration_type : 'months';
+			}
 
 			// Calculate access end date if Pro version is available
 			$access_end_date_string = null;
@@ -290,13 +326,19 @@ do_action( 'before_single_subscrpt_content', $id );
 		$product_link       = get_permalink( $order_item->get_variation_id() !== 0 ? $order_item->get_variation_id() : $order_item->get_product_id() );
 		$order_item_meta    = $order_item->get_meta( '_subscrpt_meta', true );
 		$time               = '1' === $order_item_meta['time'] ? null : $order_item_meta['time'];
-		$type               = subscrpt_get_typos( $order_item_meta['time'], $order_item_meta['type'] );
+		$billing_period     = subscrpt_get_typos( $order_item_meta['time'], $order_item_meta['type'] );
 		$product_price_html = Helper::format_price_with_order_item( $price, $order_item->get_id() );
 		?>
 		<tr class="order_item">
 			<td class="product-name">
 				<a href="<?php echo esc_html( $product_link ); ?>"><?php echo esc_html( $product_name ); ?></a>
 				<strong class="product-quantity">× <?php echo esc_html( $order_item->get_quantity() ); ?></strong>
+				<?php
+				$plan_label = function_exists( 'subscrpt_get_subscription_plan_label' ) ? subscrpt_get_subscription_plan_label( $id ) : '';
+				if ( $plan_label ) :
+					?>
+					<span class="subscrpt-plan-term"><?php printf( /* translators: %s: plan name. */ esc_html__( 'Plan: %s', 'subscription' ), esc_html( $plan_label ) ); ?></span>
+				<?php endif; ?>
 			</td>
 			<td class="product-total">
 				<span class="woocommerce-Price-amount amount">
@@ -319,6 +361,22 @@ do_action( 'before_single_subscrpt_content', $id );
 			</td>
 		</tr>
 
+		<?php if ( ! empty( $discount ) && $discount > 0 ) : ?>
+		<tr class="subscrpt-recurring-discount">
+			<th scope="row"><?php esc_html_e( 'Discount', 'subscription' ); ?>:</th>
+			<td>
+				<span class="woocommerce-Price-amount amount">
+					<?php
+					printf(
+						'-%s',
+						wp_kses_post( wc_price( $discount, array( 'currency' => $order->get_currency() ) ) )
+					);
+					?>
+				</span>
+			</td>
+		</tr>
+		<?php endif; ?>
+
 		<?php if ( $tax > 0 ) : ?>
 		<tr>
 			<th scope="row"><?php esc_html_e( 'Tax', 'subscription' ); ?>:</th>
@@ -331,7 +389,7 @@ do_action( 'before_single_subscrpt_content', $id );
 		<?php endif; ?>
 
 		<tr>
-			<th scope="row"><?php esc_html_e( 'Renew', 'subscription' ); ?>:</th>
+			<th scope="row"><?php echo esc_html( subscrpt_is_billing_length_reached( $id ) ? __( 'Price', 'subscription' ) : __( 'Renew', 'subscription' ) ); ?>:</th>
 			<td>
 				<span class="woocommerce-Price-amount amount">
 					<?php echo wp_kses_post( $product_price_html ); ?>
@@ -344,11 +402,26 @@ do_action( 'before_single_subscrpt_content', $id );
 <?php do_action( 'subscrpt_after_subscription_totals', (int) $id ); ?>
 
 <!-- Show related subscription orders -->
+<?php
+/*
+ * Sequence number within this subscription: 1 = first (parent) order, then each
+ * renewal in order. Helper::get_related_orders() returns newest-first, so the
+ * map is built from the reversed list. Relations whose order no longer exists
+ * are skipped here as well, keeping the numbering gapless with the rendered rows.
+ */
+$related_order_seq = [];
+foreach ( array_reverse( $related_orders ) as $subscrpt_relation ) {
+	if ( isset( $related_order_seq[ $subscrpt_relation->order_id ] ) || ! wc_get_order( $subscrpt_relation->order_id ) ) {
+		continue;
+	}
+	$related_order_seq[ $subscrpt_relation->order_id ] = count( $related_order_seq ) + 1;
+}
+?>
 <h2><?php echo esc_html_e( 'Related Orders', 'subscription' ); ?></h2>
 <table class="woocommerce-table woocommerce-table--order-details shop_table order_details">
 	<thead>
 		<tr>
-			<th class="order-number"><?php echo esc_html_e( 'Order', 'subscription' ); ?></th>
+			<th class="order-number"><?php echo esc_html_e( '#', 'subscription' ); ?></th>
 			<th class="order-type"><?php echo esc_html_e( 'Type', 'subscription' ); ?></th>
 			<th class="order-date"><?php echo esc_html_e( 'Date', 'subscription' ); ?></th>
 			<th class="order-status"><?php echo esc_html_e( 'Status', 'subscription' ); ?></th>
@@ -367,7 +440,7 @@ do_action( 'before_single_subscrpt_content', $id );
 		<?php foreach ( $related_orders as $related_order ) : ?>
 			<?php
 				$order_id = $related_order->order_id;
-				$order    = wc_get_order( $order_id );
+				$order    = wc_get_order( $order_id ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- $order is passed in by MyAccount::view_subscrpt_content() and read again after this loop; renaming would change which order the billing block shows.
 			if ( ! $order ) {
 				continue;
 			}
@@ -386,8 +459,12 @@ do_action( 'before_single_subscrpt_content', $id );
 
 			<tr class="order_item">
 				<td class="order-number">
-					<a href="<?php echo esc_url( wc_get_endpoint_url( 'view-order', $order_id, wc_get_page_permalink( 'myaccount' ) ) ); ?>">
-						#<?php echo esc_html( $order_id ); ?>
+					<?php
+					// translators: %s: WooCommerce order number.
+					$order_number_label = sprintf( __( 'Order #%s', 'subscription' ), $order->get_order_number() );
+					?>
+					<a href="<?php echo esc_url( wc_get_endpoint_url( 'view-order', $order_id, wc_get_page_permalink( 'myaccount' ) ) ); ?>" title="<?php echo esc_attr( $order_number_label ); ?>" aria-label="<?php echo esc_attr( $order_number_label ); ?>">
+						<?php echo esc_html( number_format_i18n( $related_order_seq[ $order_id ] ?? 0 ) ); ?>
 					</a>
 				</td>
 				<td class="order-type">

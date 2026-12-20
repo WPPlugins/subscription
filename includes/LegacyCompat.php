@@ -33,6 +33,7 @@ $subscrpt_legacy_constants = array(
 
 foreach ( $subscrpt_legacy_constants as $subscrpt_old_name => $subscrpt_new_value ) {
 	if ( ! defined( $subscrpt_old_name ) ) {
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.VariableConstantNameFound -- Defines the legacy constant names listed above, for backward compatibility.
 		define( $subscrpt_old_name, $subscrpt_new_value );
 	}
 }
@@ -46,7 +47,12 @@ unset( $subscrpt_legacy_constants, $subscrpt_old_name, $subscrpt_new_value );
 
 if ( ! function_exists( 'wp_subscrpt_write_log' ) ) {
 	/**
+	 * Logger. Deprecated alias of subscrpt_write_log().
+	 *
 	 * @deprecated Use subscrpt_write_log() instead.
+	 *
+	 * @param mixed $message      Message.
+	 * @param bool  $should_print Print the output.
 	 */
 	function wp_subscrpt_write_log( $message, bool $should_print = false ): void {
 		_deprecated_function( 'wp_subscrpt_write_log', '1.9.2', 'subscrpt_write_log' );
@@ -56,7 +62,11 @@ if ( ! function_exists( 'wp_subscrpt_write_log' ) ) {
 
 if ( ! function_exists( 'wp_subscrpt_write_debug_log' ) ) {
 	/**
+	 * Debug logger. Deprecated alias of subscrpt_write_debug_log().
+	 *
 	 * @deprecated Use subscrpt_write_debug_log() instead.
+	 *
+	 * @param mixed $log Logs.
 	 */
 	function wp_subscrpt_write_debug_log( $log ): void {
 		_deprecated_function( 'wp_subscrpt_write_debug_log', '1.9.2', 'subscrpt_write_debug_log' );
@@ -67,7 +77,11 @@ if ( ! function_exists( 'wp_subscrpt_write_debug_log' ) ) {
 
 if ( ! function_exists( 'wp_subs_multiselect_field' ) ) {
 	/**
+	 * Render a multiselect field. Deprecated alias of subscrpt_multiselect_field().
+	 *
 	 * @deprecated Use subscrpt_multiselect_field() instead.
+	 *
+	 * @param array $field Field arguments.
 	 */
 	function wp_subs_multiselect_field( $field ) {
 		_deprecated_function( 'wp_subs_multiselect_field', '1.9.2', 'subscrpt_multiselect_field' );
@@ -78,6 +92,8 @@ if ( ! function_exists( 'wp_subs_multiselect_field' ) ) {
 
 if ( ! function_exists( 'wp_subscription_register_paypal_block' ) ) {
 	/**
+	 * Register the PayPal block. Deprecated alias of subscrpt_register_paypal_block().
+	 *
 	 * @deprecated Use subscrpt_register_paypal_block() instead.
 	 */
 	function wp_subscription_register_paypal_block() {
@@ -88,3 +104,38 @@ if ( ! function_exists( 'wp_subscription_register_paypal_block' ) ) {
 }
 
 // phpcs:enable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedFunctionFound
+
+// ---------------------------------------------------------------------------
+// Legacy filters  (deprecated hook names bridged onto canonical ones)
+// ---------------------------------------------------------------------------
+
+if ( ! function_exists( 'subscrpt_legacy_split_payment_next_due_date' ) ) {
+	/**
+	 * Bridge the deprecated `subscrpt_split_payment_next_due_date` filter.
+	 *
+	 * The split-payment-scoped hook was replaced by the general-purpose
+	 * `subscrpt_subscription_next_date`. Any code still hooking the old name keeps
+	 * working (with a deprecation notice) via this bridge.
+	 *
+	 * @deprecated 1.11.0 Use the `subscrpt_subscription_next_date` filter instead.
+	 *
+	 * @param int|null $next_date       Computed next payment timestamp, or null.
+	 * @param int      $subscription_id Subscription ID.
+	 * @param string   $recurr_timing   Recurring timing string.
+	 * @param string   $type            Subscription history type.
+	 *
+	 * @return int|null
+	 */
+	function subscrpt_legacy_split_payment_next_due_date( $next_date, $subscription_id, $recurr_timing, $type ) {
+		if ( has_filter( 'subscrpt_split_payment_next_due_date' ) ) {
+			$next_date = apply_filters_deprecated(
+				'subscrpt_split_payment_next_due_date',
+				[ $next_date, $subscription_id, $recurr_timing, $type ],
+				'1.11.0',
+				'subscrpt_subscription_next_date'
+			);
+		}
+		return $next_date;
+	}
+}
+add_filter( 'subscrpt_subscription_next_date', 'subscrpt_legacy_split_payment_next_due_date', 5, 4 );

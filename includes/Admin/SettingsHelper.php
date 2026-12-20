@@ -110,6 +110,175 @@ class SettingsHelper {
 	}
 
 	/**
+	 * Label a settings group for its tab.
+	 *
+	 * The label is the group's `heading` field, which is also what the panel
+	 * shows, so a tab and its panel can never disagree. An add-on that adds a
+	 * group without a heading still gets a usable tab rather than a blank one:
+	 * `live_qr_settings` reads as "Live Qr Settings", which is wrong-ish but
+	 * findable, and the fix is for that add-on to add a heading.
+	 *
+	 * `main` is the exception. It is what a field with no `group` falls back to,
+	 * so it holds whatever nobody placed rather than anything named "Main". No
+	 * field ships in it — this plugin has no settings that are merely general —
+	 * and it only becomes a tab when something lands there uninvited.
+	 *
+	 * @param string $group_id Group key.
+	 * @param array  $group    Group data: `fields`, `priority`.
+	 * @return string Unescaped label.
+	 */
+	public static function group_label( $group_id, array $group ) {
+		foreach ( $group['fields'] ?? array() as $field ) {
+			if ( 'heading' === ( $field['type'] ?? '' ) && ! empty( $field['field_data']['title'] ) ) {
+				return $field['field_data']['title'];
+			}
+		}
+
+		if ( 'main' === $group_id ) {
+			return __( 'General', 'subscription' );
+		}
+
+		return ucwords( str_replace( array( '_', '-' ), ' ', (string) $group_id ) );
+	}
+
+	/**
+	 * Whether every field in a group is locked behind Pro.
+	 *
+	 * Drives the "Pro" marker on the tab, so the whole panel does not have to be
+	 * opened to find out that none of it can be changed yet.
+	 *
+	 * @param array $group Group data.
+	 * @return bool
+	 */
+	public static function group_is_pro_locked( array $group ) {
+		$has_field = false;
+
+		foreach ( $group['fields'] ?? array() as $field ) {
+			if ( 'heading' === ( $field['type'] ?? '' ) ) {
+				continue;
+			}
+			$has_field = true;
+			if ( empty( $field['field_data']['pro_locked'] ) ) {
+				return false;
+			}
+		}
+
+		return $has_field;
+	}
+
+	/**
+	 * The settings sections, in display order.
+	 *
+	 * One level, named for the job a merchant came to do rather than for the
+	 * plugin's internals. Each section is one rail item and one panel; the
+	 * groups inside it stack, so nothing is ever two clicks deep.
+	 *
+	 * There is deliberately no "All settings" entry. It duplicated every panel
+	 * on one page, which made the rail beside it look like decoration and gave
+	 * every setting two addresses.
+	 *
+	 * @return array<string,string> Section key => label.
+	 */
+	public static function categories() {
+		return array(
+			'renewals'     => __( 'Renewals', 'subscription' ),
+			'payments'     => __( 'Payments', 'subscription' ),
+			'switching'    => __( 'Switching & Upgrades', 'subscription' ),
+			'product_page' => __( 'Product page', 'subscription' ),
+			'customers'    => __( 'Customers', 'subscription' ),
+			'advanced'     => __( 'Advanced', 'subscription' ),
+		);
+	}
+
+	/**
+	 * Which section a settings group belongs to.
+	 *
+	 * Groups are merged rather than mapped one-to-one: a section holding a
+	 * single option is a wasted click, so `health_queue` sits with the other
+	 * plumbing in Advanced, and everything the customer meets — the role they
+	 * are given, checking out as a guest, what their subscription's quick view
+	 * shows — is in Customers.
+	 *
+	 * Unmapped groups, including any an add-on registers without knowing
+	 * sections exist, fall into `advanced`, so a new group is always reachable.
+	 *
+	 * @param string $group_id Group key.
+	 * @return string Section key.
+	 */
+	public static function group_category( $group_id ) {
+		$map = array(
+			'renewals'            => 'renewals',
+			'license_settings'    => 'renewals',
+			'stock_management'    => 'renewals',
+			'payment_gateways'    => 'payments',
+			'payment_failure'     => 'payments',
+			'grace_period'        => 'payments',
+			'switching'           => 'switching',
+			'product_page'        => 'product_page',
+			'role_based_settings' => 'customers',
+			'guest_checkout'      => 'customers',
+			'live_qr_settings'    => 'customers',
+			'api_settings'        => 'advanced',
+			'health_queue'        => 'advanced',
+		);
+
+		return $map[ $group_id ] ?? 'advanced';
+	}
+
+	/**
+	 * Group keys bucketed by section, each list in the order the groups already
+	 * sort in.
+	 *
+	 * Empty sections are dropped. Most of them are filled by Pro, and free
+	 * alone would otherwise show rail items that open onto nothing.
+	 *
+	 * @param array $settings_fields Grouped, sorted settings fields.
+	 * @return array<string,string[]> Section key => ordered group keys.
+	 */
+	public static function category_groups( array $settings_fields ) {
+		$out = array();
+		foreach ( array_keys( self::categories() ) as $cat ) {
+			$out[ $cat ] = array();
+		}
+
+		foreach ( array_keys( $settings_fields ) as $group_id ) {
+			$cat           = self::group_category( $group_id );
+			$out[ $cat ][] = $group_id;
+		}
+
+		return array_filter(
+			$out,
+			function ( $group_ids ) {
+				return ! empty( $group_ids );
+			}
+		);
+	}
+
+	/**
+	 * Whether every group in a section is locked behind Pro.
+	 *
+	 * Drives the "Pro" marker on the rail item, so a section none of which can
+	 * be changed yet says so before it is opened.
+	 *
+	 * @param string[] $group_ids       Group keys in the section.
+	 * @param array    $settings_fields Grouped settings fields.
+	 * @return bool
+	 */
+	public static function category_is_pro_locked( array $group_ids, array $settings_fields ) {
+		if ( empty( $group_ids ) ) {
+			return false;
+		}
+
+		foreach ( $group_ids as $group_id ) {
+			if ( ! self::group_is_pro_locked( $settings_fields[ $group_id ] ?? array() ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
 	 * Render specified settings field.
 	 *
 	 * @param string $field Field type.
@@ -134,6 +303,12 @@ class SettingsHelper {
 				return self::render_multiselect_field( $args, $should_print );
 			case 'join':
 				return self::render_joined_field( $args, $should_print );
+			case 'editlist':
+				return self::render_editlist_field( $args, $should_print );
+			case 'textarea':
+				return self::render_textarea_field( $args, $should_print );
+			case 'html':
+				return self::render_html_field( $args, $should_print );
 			case 'input':
 			default:
 				return self::render_input_field( $args, $should_print );
@@ -246,6 +421,7 @@ class SettingsHelper {
 				'value'   => $selected,
 				'options' => $adv_options,
 				'align'   => 'left',
+				'class'   => $args['class'] ?? '',
 			)
 		);
 		return ob_get_clean();
@@ -339,6 +515,114 @@ class SettingsHelper {
 		// Output not escaped intentionally. Breaks the HTML structure when escaped.
 		// All form elements inside $html_content are pre-escaped during generation (esc_attr, esc_html).
         // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		return $should_print ? print( $html_content ) : $html_content;
+	}
+
+	/**
+	 * Render Textarea field.
+	 *
+	 * - Args:
+	 *   - id (string) - Field ID.
+	 *   - title (string) - Field title.
+	 *   - description (string) - Field description (optional).
+	 *   - value (string) - Current value.
+	 *   - placeholder (string) - Placeholder.
+	 *   - rows (int) - Visible rows, 8 by default.
+	 *   - disabled (bool) - Disabled status.
+	 *   - attributes (array) - Extra attributes, name => value.
+	 *
+	 * @param array $args Field arguments.
+	 * @param bool  $should_print Whether to print the field or return as HTML string.
+	 */
+	public static function render_textarea_field( $args = [], $should_print = true ) {
+		$title       = $args['title'] ?? '';
+		$description = $args['description'] ?? '';
+
+		// Return error if ID is not provided.
+		if ( empty( $args['id'] ?? '' ) ) {
+			$field_hint = empty( $title ) ? 'Error' : $title;
+			$no_id_msg  = '<p><strong>' . $field_hint . ':</strong> ' . __( 'Field ID is required.', 'subscription' ) . '</p>';
+			return $should_print ? print wp_kses_post( $no_id_msg ) : $no_id_msg;
+		}
+
+		$other_attrs_html = '';
+		foreach ( ( $args['attributes'] ?? [] ) as $attr_key => $attr_value ) {
+			$other_attrs_html .= sprintf( ' %s="%s"', esc_attr( $attr_key ), esc_attr( $attr_value ) );
+		}
+
+		ob_start();
+		?>
+		<div class="wpsubs-settings-field<?php echo ! empty( $args['pro_locked'] ) ? ' wpsubs-settings-field--locked' : ''; ?>">
+			<div class="wpsubs-settings-field__label">
+				<?php
+				if ( ! empty( $args['pro_locked'] ) ) {
+					// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Pre-escaped badge markup.
+					echo self::pro_badge_html();
+				}
+				?>
+				<?php echo esc_html( $title ); ?>
+			</div>
+			<div class="wpsubs-settings-field__control">
+				<textarea
+					id="<?php echo esc_attr( $args['id'] ); ?>"
+					name="<?php echo esc_attr( $args['id'] ); ?>"
+					class="wpsubs-input"
+					rows="<?php echo esc_attr( (string) ( $args['rows'] ?? 8 ) ); ?>"
+					placeholder="<?php echo esc_attr( $args['placeholder'] ?? '' ); ?>"
+					spellcheck="false"
+					<?php echo ! empty( $args['disabled'] ) ? 'disabled' : ''; ?>
+					<?php
+					// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped as it is built above.
+					echo $other_attrs_html;
+					?>
+				><?php echo esc_textarea( $args['value'] ?? '' ); ?></textarea>
+				<?php if ( ! empty( $description ) ) : ?>
+					<p class="wpsubs-settings-field__hint"><?php echo wp_kses_post( $description ); ?></p>
+				<?php endif; ?>
+			</div>
+		</div>
+		<?php
+		$html_content = ob_get_clean();
+
+		// Output not escaped intentionally. Breaks the HTML structure when escaped.
+		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		return $should_print ? print( $html_content ) : $html_content;
+	}
+
+	/**
+	 * Render a field that holds markup the caller built, such as a live preview.
+	 *
+	 * - Args:
+	 *   - title (string) - Field title.
+	 *   - description (string) - Field description (optional).
+	 *   - content (string) - Markup, already escaped by the caller.
+	 *
+	 * @param array $args Field arguments.
+	 * @param bool  $should_print Whether to print the field or return as HTML string.
+	 */
+	public static function render_html_field( $args = [], $should_print = true ) {
+		$title       = $args['title'] ?? '';
+		$description = $args['description'] ?? '';
+
+		ob_start();
+		?>
+		<div class="wpsubs-settings-field">
+			<div class="wpsubs-settings-field__label"><?php echo esc_html( $title ); ?></div>
+			<div class="wpsubs-settings-field__control">
+				<?php
+				// The caller built and escaped it; escaping again would break its markup.
+				// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+				echo $args['content'] ?? '';
+				?>
+				<?php if ( ! empty( $description ) ) : ?>
+					<p class="wpsubs-settings-field__hint"><?php echo wp_kses_post( $description ); ?></p>
+				<?php endif; ?>
+			</div>
+		</div>
+		<?php
+		$html_content = ob_get_clean();
+
+		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
 		return $should_print ? print( $html_content ) : $html_content;
 	}
 
@@ -573,5 +857,155 @@ class SettingsHelper {
 		// All form elements inside $html_content are pre-escaped during generation (esc_attr, esc_html).
         // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
 		return $should_print ? print( $html_content ) : $html_content;
+	}
+
+	/**
+	 * Render an editable, reorderable list field (the `wpsubs-editlist` component).
+	 *
+	 * Generic and reusable: a sortable list of text items with per-row remove/move
+	 * controls and an inline input + add button. The ordered list is serialized as
+	 * JSON (`[{ key, label }]`) into a hidden input so it submits with the form;
+	 * behaviour is wired by `WPSubsEditList` (admin-components/editlist.js). All user-facing
+	 * strings are overridable so the field carries no feature-specific text.
+	 *
+	 * When `modal` is true the list lives inside a `wpsubs-modal` (via the
+	 * `WPSubsModal` component) and the settings row only shows a trigger button with
+	 * a live item count.
+	 *
+	 * - Args:
+	 *   - id (string)          - Field ID / option key.
+	 *   - title (string)
+	 *   - description (string)
+	 *   - value (array)        - Ordered list of { key, label } entries.
+	 *   - add_placeholder (string) - Inline input placeholder.
+	 *   - add_label (string)   - Add button accessible label.
+	 *   - empty_text (string)  - Message shown when the list is empty.
+	 *   - modal (bool)         - Present the list inside a modal (default false).
+	 *   - button_label (string) - Modal trigger button text (modal mode).
+	 *   - modal_title (string) - Modal header title (modal mode; defaults to title).
+	 *   - pro_locked (bool)
+	 *
+	 * @param array $args Field arguments.
+	 * @param bool  $should_print Whether to print the field or return as HTML string.
+	 */
+	public static function render_editlist_field( $args = [], $should_print = true ) {
+		$id          = $args['id'] ?? '';
+		$title       = $args['title'] ?? '';
+		$description = $args['description'] ?? '';
+		$items       = is_array( $args['value'] ?? null ) ? $args['value'] : [];
+		$locked      = ! empty( $args['pro_locked'] );
+		$modal       = ! empty( $args['modal'] );
+
+		$add_placeholder = $args['add_placeholder'] ?? __( 'Add an item…', 'subscription' );
+		$add_label       = $args['add_label'] ?? __( 'Add item', 'subscription' );
+		$empty_text      = $args['empty_text'] ?? __( 'No items yet. Add one below.', 'subscription' );
+		$button_label    = $args['button_label'] ?? __( 'Manage list', 'subscription' );
+		$modal_title     = $args['modal_title'] ?? ( '' !== $title ? $title : __( 'Edit list', 'subscription' ) );
+
+		if ( empty( $id ) ) {
+			$field_hint = empty( $title ) ? 'Error' : $title;
+			$no_id_msg  = '<p><strong>' . $field_hint . ':</strong> ' . __( 'Field ID is required.', 'subscription' ) . '</p>';
+			return $should_print ? print wp_kses_post( $no_id_msg ) : $no_id_msg;
+		}
+
+		$body = self::editlist_body_html( $items, $add_placeholder, $add_label, $empty_text, $locked );
+
+		ob_start();
+		?>
+		<div class="wpsubs-settings-field<?php echo $locked ? ' wpsubs-settings-field--locked' : ''; ?>">
+			<div class="wpsubs-settings-field__label">
+				<?php
+				if ( $locked ) {
+					// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Pre-escaped badge markup.
+					echo self::pro_badge_html();
+				}
+				?>
+				<?php echo esc_html( $title ); ?>
+			</div>
+			<div class="wpsubs-settings-field__control">
+				<div class="wpsubs-editlist<?php echo $locked ? ' wpsubs-editlist--locked' : ''; ?>">
+					<input type="hidden" id="<?php echo esc_attr( $id ); ?>" name="<?php echo esc_attr( $id ); ?>" value="<?php echo esc_attr( wp_json_encode( array_values( $items ) ) ); ?>" />
+					<?php if ( $modal ) : ?>
+						<button type="button" class="wpsubs-btn wpsubs-btn--outline wpsubs-editlist__trigger" data-wpsubs-modal-open="<?php echo esc_attr( $id . '_modal' ); ?>"<?php echo $locked ? ' disabled' : ''; ?>>
+							<?php echo esc_html( $button_label ); ?>
+							<span class="wpsubs-editlist__count"><?php echo esc_html( (string) count( $items ) ); ?></span>
+						</button>
+						<?php
+						wpsubs_render_modal(
+							[
+								'id'     => $id . '_modal',
+								'title'  => $modal_title,
+								'body'   => $body,
+								'class'  => 'wpsubs-modal--editlist',
+								'footer' => '<button type="button" class="wpsubs-btn wpsubs-btn--primary" data-wpsubs-modal-close>' . esc_html__( 'Done', 'subscription' ) . '</button>',
+							]
+						);
+						?>
+					<?php else : ?>
+						<?php
+						// Body markup is pre-escaped during generation.
+						// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+						echo $body;
+						?>
+					<?php endif; ?>
+				</div>
+				<?php if ( ! empty( $description ) ) : ?>
+					<p class="wpsubs-settings-field__hint"><?php echo wp_kses_post( $description ); ?></p>
+				<?php endif; ?>
+			</div>
+		</div>
+		<?php
+		$html_content = ob_get_clean();
+
+		// Output not escaped intentionally. Breaks the HTML structure when escaped.
+		// All form elements inside $html_content are pre-escaped during generation (esc_attr, esc_html).
+        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		return $should_print ? print( $html_content ) : $html_content;
+	}
+
+	/**
+	 * Build the inner markup of an edit list (items + empty message + add row).
+	 *
+	 * Shared by inline and modal presentations of {@see self::render_editlist_field}.
+	 *
+	 * @param array  $items           Ordered list of { key, label } entries.
+	 * @param string $add_placeholder Inline input placeholder.
+	 * @param string $add_label       Add button accessible label.
+	 * @param string $empty_text      Message shown when the list is empty.
+	 * @param bool   $locked          Whether the controls are disabled.
+	 * @return string Pre-escaped HTML.
+	 */
+	private static function editlist_body_html( array $items, $add_placeholder, $add_label, $empty_text, $locked ) {
+		ob_start();
+		?>
+		<ul class="wpsubs-editlist__items">
+			<?php foreach ( $items as $item ) : ?>
+				<?php
+				$item_key   = isset( $item['key'] ) ? (string) $item['key'] : '';
+				$item_label = isset( $item['label'] ) ? (string) $item['label'] : '';
+				if ( '' === $item_label ) {
+					continue;
+				}
+				?>
+				<li class="wpsubs-editlist__item" data-key="<?php echo esc_attr( $item_key ); ?>">
+					<span class="wpsubs-editlist__handle" aria-hidden="true">&#8942;&#8942;</span>
+					<span class="wpsubs-editlist__label"><?php echo esc_html( $item_label ); ?></span>
+					<span class="wpsubs-editlist__actions">
+						<button type="button" class="wpsubs-editlist__btn" data-editlist-up aria-label="<?php esc_attr_e( 'Move up', 'subscription' ); ?>"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg></button>
+						<button type="button" class="wpsubs-editlist__btn" data-editlist-down aria-label="<?php esc_attr_e( 'Move down', 'subscription' ); ?>"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>
+						<button type="button" class="wpsubs-editlist__btn wpsubs-editlist__btn--danger" data-editlist-remove aria-label="<?php esc_attr_e( 'Remove', 'subscription' ); ?>"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>
+					</span>
+				</li>
+			<?php endforeach; ?>
+		</ul>
+		<p class="wpsubs-editlist__empty"<?php echo empty( $items ) ? '' : ' hidden'; ?>><?php echo esc_html( $empty_text ); ?></p>
+		<div class="wpsubs-editlist__add">
+			<input type="text" class="wpsubs-input wpsubs-editlist__input" placeholder="<?php echo esc_attr( $add_placeholder ); ?>"<?php echo $locked ? ' disabled' : ''; ?> />
+			<button type="button" class="wpsubs-editlist__add-btn" data-editlist-add aria-label="<?php echo esc_attr( $add_label ); ?>"<?php echo $locked ? ' disabled' : ''; ?>>
+				<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+			</button>
+		</div>
+		<?php
+		return ob_get_clean();
 	}
 }

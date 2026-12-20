@@ -4,6 +4,7 @@
  *
  * @package SpringDevs\Subscription\Admin
  */
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Included inside a function or method; these variables are local to it.
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -12,31 +13,41 @@ if ( ! defined( 'ABSPATH' ) ) {
 if ( ! isset( $date_filter ) ) {
 	$date_filter = '';
 }
+if ( ! isset( $renewal_due ) ) {
+	$renewal_due = 0;
+}
 
-$filters_active = ! empty( $status ) || ! empty( $date_filter ) || ! empty( $search );
-$months         = array();
+$filters_active = ! empty( $status ) || ! empty( $date_filter ) || ! empty( $search ) || ! empty( $renewal_due );
+
+// The last twelve of the store's months, counted back from the 1st: stepping
+// back from today skips a month on the 29th–31st (31 Oct − 1 month is 1 Oct).
+// The store's timezone, because the list filters on the local post date.
+$months     = array();
+$this_month = ( new DateTimeImmutable( 'now', wp_timezone() ) )->modify( 'first day of this month' )->setTime( 0, 0 );
 for ( $i = 0; $i < 12; $i++ ) {
-	$month                           = strtotime( "-$i month" );
-	$months[ date( 'Y-m', $month ) ] = date( 'F Y', $month );
+	$month                             = strtotime( "-$i month" );
+	$months[ gmdate( 'Y-m', $month ) ] = wp_date( 'F Y', $month, new \DateTimeZone( 'UTC' ) );
 }
 ?>
-<div class="wp-subscription-admin-content list-page subscrpt-subs-list">
+<div class="wp-subscription-admin-content list-page">
 
 	<?php
-		// Getting started card — hidden once a subscription product exists.
-		require __DIR__ . '/subscription-gsc.php';
+		// Getting started ("Welcome to WPSubscription") card hidden for now — re-enable later.
+		// require __DIR__ . '/subscription-gsc.php';
 	?>
 
-	<!-- Page header -->
-	<div style="margin-bottom:20px;">
-		<h1 style="font-size:1.375rem;font-weight:700;color:var(--wpsubs-text);margin:0 0 6px;line-height:1.2;"><?php esc_html_e( 'Subscriptions', 'subscription' ); ?></h1>
-		<p style="font-size:13px;color:var(--wpsubs-text-muted);margin:0 0 12px;line-height:1.5;"><?php esc_html_e( 'Manage all your WooCommerce subscriptions.', 'subscription' ); ?></p>
-		<div style="border-top:1px dashed #d0d3d7;"></div>
-	</div>
+	<?php
+	wpsubs_render_page_header(
+		array(
+			'title'       => __( 'Subscriptions', 'subscription' ),
+			'description' => __( 'Manage all your WooCommerce subscriptions.', 'subscription' ),
+		)
+	);
+	?>
 
 	<form method="post" id="subscriptions-form">
 		<?php wp_nonce_field( 'subscrpt_list_action' ); ?>
-		<input type="hidden" name="page" value="wp-subscription" />
+		<input type="hidden" name="page" value="wp-subscription-list" />
 
 		<!-- Toolbar -->
 		<div class="wpsubs-toolbar">
@@ -53,8 +64,16 @@ for ( $i = 0; $i < 12; $i++ ) {
 							'label' => __( 'Active', 'subscription' ),
 						),
 						array(
+							'value' => 'on_hold',
+							'label' => __( 'On Hold', 'subscription' ),
+						),
+						array(
 							'value' => 'pending',
 							'label' => __( 'Pending', 'subscription' ),
+						),
+						array(
+							'value' => 'pe_cancelled',
+							'label' => __( 'Pending Cancellation', 'subscription' ),
 						),
 						array(
 							'value' => 'cancelled',
@@ -65,8 +84,8 @@ for ( $i = 0; $i < 12; $i++ ) {
 							'label' => __( 'Expired', 'subscription' ),
 						),
 						array(
-							'value' => 'draft',
-							'label' => __( 'Draft', 'subscription' ),
+							'value' => 'completed',
+							'label' => __( 'Completed', 'subscription' ),
 						),
 						array(
 							'value' => 'trash',
@@ -95,6 +114,30 @@ for ( $i = 0; $i < 12; $i++ ) {
 			);
 			?>
 
+			<?php
+			// Next-renewal window. The Overview's "Renewals due" figure opens the
+			// list with 7 chosen; a window reached by URL is offered too, so the
+			// dropdown always shows what is applied.
+			$renewal_windows = array_unique( array_merge( array( 7, 14, 30 ), $renewal_due ? array( $renewal_due ) : array() ) );
+			sort( $renewal_windows );
+			$renewal_options = array();
+			foreach ( $renewal_windows as $days ) {
+				$renewal_options[] = array(
+					'value' => (string) $days,
+					/* translators: %d: number of days ahead. */
+					'label' => sprintf( _n( 'Due in %d day', 'Due in %d days', $days, 'subscription' ), $days ),
+				);
+			}
+			wpsubs_render_adv_select(
+				array(
+					'name'        => 'renewal_due',
+					'placeholder' => __( 'All Renewals', 'subscription' ),
+					'value'       => $renewal_due ? (string) $renewal_due : '',
+					'options'     => $renewal_options,
+				)
+			);
+			?>
+
 			<div class="wpsubs-search">
 				<div class="wpsubs-input-wrap wpsubs-input-wrap--icon-l">
 					<svg class="wpsubs-input-icon" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M17 11A6 6 0 1 1 5 11a6 6 0 0 1 12 0z"/></svg>
@@ -107,39 +150,51 @@ for ( $i = 0; $i < 12; $i++ ) {
 			</button>
 
 			<?php if ( $filters_active ) : ?>
-				<a href="<?php echo esc_url( remove_query_arg( array( 'subscrpt_status', 'date_filter', 's', 'title', 'paged' ) ) ); ?>" class="wpsubs-btn wpsubs-btn--outline">
+				<a href="<?php echo esc_url( remove_query_arg( array( 'subscrpt_status', 'date_filter', 's', 'title', 'paged', 'renewal_due' ) ) ); ?>" class="wpsubs-btn wpsubs-btn--outline">
 					<?php esc_html_e( 'Clear', 'subscription' ); ?>
 				</a>
 			<?php endif; ?>
 
+			<?php
+			/**
+			 * Fires in the subscription list toolbar, after the filter buttons.
+			 *
+			 * Lets an extension add its own controls next to the filters. The
+			 * toolbar sits inside the list's POST form, so a control that must
+			 * not submit it should be a link or a type="button" button.
+			 *
+			 * @param array $filters {
+			 *     The filters applied to the list.
+			 *
+			 *     @type string $status      Post status, or '' for all.
+			 *     @type string $date_filter Month as YYYY-MM, or '' for all.
+			 *     @type int    $renewal_due Next-renewal window in days, or 0.
+			 *     @type string $search      Search term, or ''.
+			 * }
+			 */
+			do_action(
+				'subscrpt_subscription_list_toolbar',
+				array(
+					'status'      => (string) $status,
+					'date_filter' => (string) $date_filter,
+					'renewal_due' => (int) $renewal_due,
+					'search'      => (string) $search,
+				)
+			);
+			?>
+
 			<div class="wpsubs-toolbar__spacer"></div>
 
+			<?php // Page size and bulk actions wrap as one right-aligned group, never one without the other. ?>
+			<div style="display:flex;flex-wrap:wrap;gap:8px;margin-inline-start:auto;">
 			<?php
-			$current_per_page = isset( $_GET['per_page'] ) ? intval( wp_unslash( $_GET['per_page'] ) ) : 20;
-			wpsubs_render_adv_select(
+			$current_per_page = isset( $_GET['per_page'] ) ? intval( wp_unslash( $_GET['per_page'] ) ) : 20; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only list filter, no state change.
+			wpsubs_render_per_page_select(
 				array(
-					'name'    => 'per_page',
-					'value'   => (string) $current_per_page,
-					'options' => array(
-						array(
-							'value' => '10',
-							'label' => __( '10 / page', 'subscription' ),
-						),
-						array(
-							'value' => '20',
-							'label' => __( '20 / page', 'subscription' ),
-						),
-						array(
-							'value' => '50',
-							'label' => __( '50 / page', 'subscription' ),
-						),
-						array(
-							'value' => '100',
-							'label' => __( '100 / page', 'subscription' ),
-						),
-					),
-					'align'   => 'right',
-					'id'      => 'wpsubs-per-page-select',
+					'name'  => 'per_page',
+					'value' => (string) $current_per_page,
+					'align' => 'right',
+					'id'    => 'wpsubs-per-page-select',
 				)
 			);
 			?>
@@ -183,12 +238,13 @@ for ( $i = 0; $i < 12; $i++ ) {
 
 			<?php
 			if ( 'trash' === $status && ! empty( $subscriptions ) ) :
-				$empty_trash_url = wp_nonce_url( admin_url( 'admin.php?page=wp-subscription&action=clean_trash&sub_id=all' ), 'wpsubs_action_clean_trash' );
+				$empty_trash_url = wp_nonce_url( admin_url( 'admin.php?page=wp-subscription-list&action=clean_trash&sub_id=all' ), 'wpsubs_action_clean_trash' );
 				?>
 				<a href="<?php echo esc_url( $empty_trash_url ); ?>" class="wpsubs-btn wpsubs-btn--danger" onclick="return confirm('<?php esc_attr_e( 'Permanently delete all trash items? This cannot be undone.', 'subscription' ); ?>')">
 					<?php esc_html_e( 'Empty Trash', 'subscription' ); ?>
 				</a>
 			<?php endif; ?>
+			</div>
 
 		</div><!-- /.wpsubs-toolbar -->
 
@@ -223,37 +279,40 @@ for ( $i = 0; $i < 12; $i++ ) {
 
 						$order_id      = $subscription_data['order']['order_id'] ?? 0;
 						$order_item_id = $subscription_data['order']['order_item_id'] ?? 0;
-						$order         = $order_id ? wc_get_order( $order_id ) : null;
-						$order_item    = $order ? $order->get_item( $order_item_id ) : null;
+						$wc_order      = $order_id ? wc_get_order( $order_id ) : null;
+						$order_item    = $wc_order ? $wc_order->get_item( $order_item_id ) : null;
 						$product_name  = $order_item ? $order_item->get_name() : '-';
 
-						$product_id  = $subscription_data['product']['variation_id'] ?: ( $subscription_data['product']['product_id'] ?? 0 );
+						$product_id  = $subscription_data['product']['variation_id'] ? $subscription_data['product']['variation_id'] : ( $subscription_data['product']['product_id'] ?? 0 );
 						$product_url = $product_id ? get_edit_post_link( $product_id ) : '';
 
-						$customer       = $order ? $order->get_formatted_billing_full_name() : '-';
-						$customer_id    = $order ? $order->get_customer_id() : 0;
+						$customer       = $wc_order ? $wc_order->get_formatted_billing_full_name() : '-';
+						$customer_id    = $wc_order ? $wc_order->get_customer_id() : 0;
 						$customer_url   = $customer_id ? admin_url( 'user-edit.php?user_id=' . $customer_id ) : '';
-						$customer_email = $order ? $order->get_billing_email() : '';
+						$customer_email = $wc_order ? $wc_order->get_billing_email() : '';
 
 						$start_date   = $subscription_data['start_date'] ? strtotime( $subscription_data['start_date'] ) : 0;
-						$renewal_date = $subscription_data['next_date'] ? strtotime( $subscription_data['next_date'] ) : 0;
+						$renewal_date = $subscription_data['next_date'] && SpringDevs\Subscription\Illuminate\Helper::has_next_payment( $subscrpt_status ) ? strtotime( $subscription_data['next_date'] ) : 0;
 
 						$is_trash        = 'trash' === $subscription->post_status;
 						$is_grace_period = isset( $subscription_data['grace_period'] );
 						$grace_remaining = $subscription_data['grace_period']['remaining_days'] ?? 0;
 
-						// Amount + timing
-						$quantity      = $order_item ? (int) $order_item->get_quantity() : 1;
-						$price         = '' !== ( $subscription_data['price'] ?? '' )
-							? (float) $subscription_data['price'] * max( 1, $quantity )
-							: '';
-						$timing_per    = $subscription_data['schedule']['timing_per'] ?? '';
-						$timing_option = $subscription_data['schedule']['timing_option'] ?? '';
-						$timing_label  = '';
+						// Amount + timing. Net of any discount that carries into renewals.
+						$quantity       = $order_item ? (int) $order_item->get_quantity() : 1;
+						$amount_totals  = SpringDevs\Subscription\Illuminate\Helper::get_subscription_display_totals( $subscription_id, $order_item );
+						$price          = '' !== ( $subscription_data['price'] ?? '' ) ? (float) $amount_totals['total'] : '';
+						$price_full     = (float) $amount_totals['full_excl'] + $amount_totals['tax'] + $amount_totals['discount_tax'];
+						$has_discount   = (bool) $amount_totals['has_discount'];
+						$price_per_unit = '' !== $price ? $price / max( 1, $quantity ) : '';
+						$timing_per     = $subscription_data['schedule']['timing_per'] ?? '';
+						$timing_option  = $subscription_data['schedule']['timing_option'] ?? '';
+						$timing_label   = '';
 						if ( $timing_per && $timing_option ) {
+							$timing_unit  = \SpringDevs\Subscription\Illuminate\Helper::get_typos( $timing_per, $timing_option );
 							$timing_label = ( (int) $timing_per > 1 )
-								? $timing_per . ' ' . $timing_option . 's'
-								: $timing_option;
+								? $timing_per . ' ' . $timing_unit
+								: $timing_unit;
 						}
 
 						// Avatar
@@ -269,10 +328,10 @@ for ( $i = 0; $i < 12; $i++ ) {
 
 						// Action URLs
 						$nonce_action = 'wpsubs_action_' . $subscription->ID;
-						$view_url     = get_edit_post_link( $subscription->ID );
-						$trash_url    = wp_nonce_url( admin_url( 'admin.php?page=wp-subscription&action=trash&sub_id=' . $subscription->ID ), $nonce_action );
-						$delete_url   = wp_nonce_url( admin_url( 'admin.php?page=wp-subscription&action=delete&sub_id=' . $subscription->ID ), $nonce_action );
-						$restore_url  = wp_nonce_url( admin_url( 'admin.php?page=wp-subscription&action=restore&sub_id=' . $subscription->ID ), $nonce_action );
+						$view_url     = admin_url( 'admin.php?page=wp-subscription-details&id=' . $subscription->ID );
+						$trash_url    = wp_nonce_url( admin_url( 'admin.php?page=wp-subscription-list&action=trash&sub_id=' . $subscription->ID ), $nonce_action );
+						$delete_url   = wp_nonce_url( admin_url( 'admin.php?page=wp-subscription-list&action=delete&sub_id=' . $subscription->ID ), $nonce_action );
+						$restore_url  = wp_nonce_url( admin_url( 'admin.php?page=wp-subscription-list&action=restore&sub_id=' . $subscription->ID ), $nonce_action );
 
 						// Status badge
 						$badge_mod_map  = array(
@@ -281,6 +340,7 @@ for ( $i = 0; $i < 12; $i++ ) {
 							'pe_cancelled' => 'pending-cancel',
 							'cancelled'    => 'cancelled',
 							'expired'      => 'expired',
+							'completed'    => 'completed',
 							'draft'        => 'draft',
 							'trash'        => 'trash',
 						);
@@ -303,7 +363,7 @@ for ( $i = 0; $i < 12; $i++ ) {
 							<span class="wpsubs-badge wpsubs-badge--<?php echo esc_attr( $badge_mod ); ?>">
 								<?php echo esc_html( $verbose_status ); ?>
 								<?php if ( $is_grace_period && $grace_remaining > 0 ) : ?>
-									<span class="dashicons dashicons-warning" style="font-size:11px;width:11px;height:11px;color:#d97706;" title="<?php echo esc_attr( sprintf( __( '%d days remaining in grace period', 'subscription' ), $grace_remaining ) ); ?>"></span>
+									<span class="dashicons dashicons-warning" style="font-size:11px;width:11px;height:11px;color:#d97706;" title="<?php echo esc_attr( sprintf( /* translators: %d: number of days left in the grace period. */ __( '%d days remaining in grace period', 'subscription' ), $grace_remaining ) ); ?>"></span>
 								<?php endif; ?>
 							</span>
 						</td>
@@ -337,8 +397,11 @@ for ( $i = 0; $i < 12; $i++ ) {
 						<td style="white-space:nowrap;">
 							<?php if ( '' !== $price ) : ?>
 								<span class="wpsubs-cell-title" style="font-variant-numeric:tabular-nums;"><?php echo wp_kses_post( wc_price( $price ) ); ?></span>
+								<?php if ( $has_discount ) : ?>
+									<span class="wpsubs-cell-id"><del aria-hidden="true"><?php echo wp_kses_post( wc_price( $price_full ) ); ?></del></span>
+								<?php endif; ?>
 								<?php if ( $quantity > 1 ) : ?>
-									<span class="wpsubs-cell-id"><?php echo wp_kses_post( wc_price( (float) $subscription_data['price'] ) ); ?> &times; <?php echo (int) $quantity; ?></span>
+									<span class="wpsubs-cell-id"><?php echo wp_kses_post( wc_price( (float) $price_per_unit ) ); ?> &times; <?php echo (int) $quantity; ?></span>
 								<?php endif; ?>
 								<?php if ( $timing_label ) : ?>
 									<span class="wpsubs-cell-id">/ <?php echo esc_html( $timing_label ); ?></span>
@@ -361,7 +424,7 @@ for ( $i = 0; $i < 12; $i++ ) {
 						<!-- Renewal date -->
 						<td class="wpsubs-col--nowrap">
 							<?php if ( $renewal_date ) : ?>
-								<span class="wpsubs-cell-title"><?php echo esc_html( wp_date( get_option( 'date_format' ), $renewal_date ) ); ?></span>
+								<span class="wpsubs-cell-title"><?php echo esc_html( subscrpt_format_next_date( $subscription_id, wp_date( get_option( 'date_format' ), $renewal_date ) ) ); ?></span>
 								<span class="wpsubs-cell-id"><?php echo esc_html( wp_date( get_option( 'time_format' ), $renewal_date ) ); ?></span>
 							<?php else : ?>
 								<span class="wpsubs-cell--muted">&#8212;</span>
@@ -404,112 +467,21 @@ for ( $i = 0; $i < 12; $i++ ) {
 
 			<!-- Pagination inside table card -->
 			<?php
-			$start_item  = $total > 0 ? ( ( $paged - 1 ) * $per_page ) + 1 : 0;
-			$end_item    = min( $paged * $per_page, $total );
-			$base_url    = remove_query_arg( 'paged' );
-			$total_pages = max( 1, $max_num_pages );
-
-			// Build page range: first, last, current ± 1 neighbours, ellipsis for gaps.
-			$nearby = array();
-			for ( $i = 1; $i <= $total_pages; $i++ ) {
-				if ( $i === 1 || $i === $total_pages || abs( $i - $paged ) <= 1 ) {
-					$nearby[] = $i;
-				}
-			}
-			$page_range = array();
-			$prev_page  = null;
-			foreach ( $nearby as $p ) {
-				if ( null !== $prev_page ) {
-					$gap = $p - $prev_page;
-					if ( $gap === 2 ) {
-						$page_range[] = $prev_page + 1; // single hidden page — show it directly
-					} elseif ( $gap > 2 ) {
-						$page_range[] = null; // ellipsis
-					}
-				}
-				$page_range[] = $p;
-				$prev_page    = $p;
-			}
+			wpsubs_render_pager(
+				array(
+					'current'     => (int) $paged,
+					'total'       => max( 1, (int) $max_num_pages ),
+					'info'        => true,
+					'per_page'    => (int) $per_page,
+					'item_count'  => (int) $total,
+					'base_url'    => remove_query_arg( 'paged' ),
+					'link_mode'   => 'url',
+					// translators: %1$s = first item number, %2$s = last item number, %3$s = total items.
+					'info_format' => __( 'Showing %1$s–%2$s of %3$s subscriptions', 'subscription' ),
+					'context'     => 'subscription-list',
+				)
+			);
 			?>
-			<div class="wpsubs-pagination">
-				<span class="wpsubs-pagination__info">
-					<?php
-					echo esc_html(
-						sprintf(
-							/* translators: 1: first item number, 2: last item number, 3: total count */
-							__( 'Showing %1$s–%2$s of %3$s subscriptions', 'subscription' ),
-							number_format_i18n( $start_item ),
-							number_format_i18n( $end_item ),
-							number_format_i18n( $total )
-						)
-					);
-					?>
-				</span>
-				<div class="wpsubs-pagination__nav">
-
-					<?php // Previous button ?>
-					<?php if ( $paged > 1 ) : ?>
-						<a href="
-						<?php
-						echo esc_url(
-							add_query_arg(
-								array(
-									'paged'    => $paged - 1,
-									'per_page' => $per_page,
-								),
-								$base_url
-							)
-						);
-						?>
-									" class="wpsubs-pagination__btn" aria-label="<?php esc_attr_e( 'Previous page', 'subscription' ); ?>">&#8249;</a>
-					<?php else : ?>
-						<span class="wpsubs-pagination__btn wpsubs-pagination__btn--disabled" aria-hidden="true">&#8249;</span>
-					<?php endif; ?>
-
-					<?php // Numbered pages + ellipsis ?>
-					<?php foreach ( $page_range as $p ) : ?>
-						<?php if ( null === $p ) : ?>
-							<span class="wpsubs-pagination__ellipsis" aria-hidden="true">…</span>
-						<?php elseif ( $p === $paged ) : ?>
-							<span class="wpsubs-pagination__btn wpsubs-pagination__btn--active" aria-current="page"><?php echo (int) $p; ?></span>
-						<?php else : ?>
-							<a href="
-							<?php
-							echo esc_url(
-								add_query_arg(
-									array(
-										'paged'    => $p,
-										'per_page' => $per_page,
-									),
-									$base_url
-								)
-							);
-							?>
-										" class="wpsubs-pagination__btn"><?php echo (int) $p; ?></a>
-						<?php endif; ?>
-					<?php endforeach; ?>
-
-					<?php // Next button ?>
-					<?php if ( $paged < $total_pages ) : ?>
-						<a href="
-						<?php
-						echo esc_url(
-							add_query_arg(
-								array(
-									'paged'    => $paged + 1,
-									'per_page' => $per_page,
-								),
-								$base_url
-							)
-						);
-						?>
-									" class="wpsubs-pagination__btn" aria-label="<?php esc_attr_e( 'Next page', 'subscription' ); ?>">&#8250;</a>
-					<?php else : ?>
-						<span class="wpsubs-pagination__btn wpsubs-pagination__btn--disabled" aria-hidden="true">&#8250;</span>
-					<?php endif; ?>
-
-				</div>
-			</div>
 
 		</div><!-- /.wpsubs-table-card -->
 

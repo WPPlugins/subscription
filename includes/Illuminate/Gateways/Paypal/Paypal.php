@@ -1,4 +1,9 @@
 <?php
+/**
+ * PayPal payment gateway.
+ *
+ * @package SpringDevs\Subscription
+ */
 
 namespace SpringDevs\Subscription\Illuminate\Gateways\Paypal;
 
@@ -69,7 +74,9 @@ class Paypal extends \WC_Payment_Gateway {
 		$this->has_fields         = false;
 		$this->method_title       = __( 'PayPal for WPSubscription', 'subscription' );
 		$this->method_description = __( 'Accept wp subscription recurring payments through PayPal. Only WPSubscription is supported.', 'subscription' );
-		$this->supports           = [ 'products', 'subscriptions', 'refunds' ];
+		// `subscrpt_single_subscription_with_products`: one subscription plus regular products in one order.
+		$this->supports           = [ 'products', 'subscriptions', 'refunds', 'subscrpt_single_subscription_with_products' ];
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Public hook name kept for backward compatibility; renaming it would break existing listeners.
 		$this->icon               = apply_filters( 'wp_subscription_paypal_icon', SUBSCRPT_URL . '/assets/images/integrations/paypal.svg' );
 
 		// Load the settings.
@@ -147,6 +154,12 @@ class Paypal extends \WC_Payment_Gateway {
 		// WooCommerce webhook.
 		add_action( 'woocommerce_api_' . $this->id, [ $this, 'process_webhook' ] );
 
+		// Do not expire a subscription PayPal is still billing.
+		add_filter( 'subscrpt_should_expire_subscription', [ $this, 'maybe_hold_expiry' ], 10, 2 );
+
+		// Keep PayPal as the payment method on renewal orders.
+		add_filter( 'subscrpt_before_saving_renewal_order', [ $this, 'copy_payment_method_to_renewal' ], 10, 2 );
+
 		// Cancel subscription.
 		add_action( 'subscrpt_subscription_expired', [ $this, 'handle_subscription_cancellation' ] );
 		add_action( 'subscrpt_subscription_cancelled', [ $this, 'handle_subscription_cancellation' ] );
@@ -160,7 +173,8 @@ class Paypal extends \WC_Payment_Gateway {
 		wp_enqueue_style( 'wp-subscription-gateway-settings', SUBSCRPT_ASSETS . '/css/gateway.css', [], SUBSCRPT_VERSION, 'all' );
 
 		// Settings JS.
-		wp_enqueue_script( 'wp-subscription-gateway-settings-script', SUBSCRPT_ASSETS . '/js/gateway.js', [ 'jquery' ], SUBSCRPT_VERSION, true );
+		wp_enqueue_script( 'wp-subscription-gateway-settings-script', SUBSCRPT_ASSETS . '/js/gateway.js', [ 'jquery', 'wp-i18n' ], SUBSCRPT_VERSION, true );
+		wp_set_script_translations( 'wp-subscription-gateway-settings-script', 'subscription', SUBSCRPT_PATH . '/languages' );
 
 		// Live/Sandbox toggle script.
 		wp_enqueue_script( 'wp-subscription-gateway-settings-toggle-script', SUBSCRPT_ASSETS . '/js/gateway_options_toggler.js', [ 'jquery' ], SUBSCRPT_VERSION, true );
@@ -304,6 +318,7 @@ class Paypal extends \WC_Payment_Gateway {
 		return in_array(
 			get_woocommerce_currency(),
 			apply_filters(
+				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Public hook name kept for backward compatibility; renaming it would break existing listeners.
 				'wp_subs_paypal_supported_currencies',
 				[ 'AUD', 'BRL', 'CAD', 'MXN', 'NZD', 'HKD', 'SGD', 'USD', 'EUR', 'JPY', 'NOK', 'CZK', 'DKK', 'HUF', 'ILS', 'MYR', 'PHP', 'PLN', 'SEK', 'CHF', 'TWD', 'THB', 'GBP', 'RUB', 'INR' ]
 			),
@@ -382,35 +397,57 @@ class Paypal extends \WC_Payment_Gateway {
 
 		$paypal_payment_approved = false;
 
-		if ( empty( $paypal_subscription_id ) ) {
-			$paypal_subscription_id = $order->get_meta( $this->get_meta_key( 'subscription_id' ), true );
-		}
+		$stored_subscription_id = $order->get_meta( $this->get_meta_key( 'subscription_id' ), true );
 
 		// OLD key migration.
 		// If no data check if the data exists with the old key. And update if necessary.
 		// ? Dev note: Remove after JAN 1, 2026.
-		if ( empty( $paypal_subscription_id ) ) {
-			$paypal_subscription_id = $order->get_meta( '_wp_subs_paypal_subscription_id', true );
+		if ( empty( $stored_subscription_id ) ) {
+			$stored_subscription_id = $order->get_meta( '_wp_subs_paypal_subscription_id', true );
 
-			if ( ! empty( $paypal_subscription_id ) ) {
-				$order->update_meta_data( $this->get_meta_key( 'subscription_id' ), $paypal_subscription_id );
+			if ( ! empty( $stored_subscription_id ) ) {
+				$order->update_meta_data( $this->get_meta_key( 'subscription_id' ), $stored_subscription_id );
 				$order->save();
 			}
 		}
 
-		if ( ! empty( $paypal_subscription_id ) ) {
+		// The return URL only names a subscription; the order's own record decides which one counts.
+		$paypal_subscription_data = null;
+		if ( ! self::is_paypal_resource_id( $paypal_subscription_id ) || $paypal_subscription_id === $stored_subscription_id ) {
+			$paypal_subscription_id = $stored_subscription_id;
+		} else {
 			$paypal_subscription_data = $this->get_paypal_subscription( $paypal_subscription_id );
 
-			if ( $paypal_subscription_data && in_array( $paypal_subscription_data->status ?? '', [ 'ACTIVE', 'APPROVED' ], true ) ) {
-				$paypal_payment_approved = true;
+			if ( ! $paypal_subscription_data || ! self::paypal_custom_id_matches( $paypal_subscription_data->custom_id ?? '', $order ) ) {
+				$paypal_subscription_id   = $stored_subscription_id;
+				$paypal_subscription_data = null;
 			}
 		}
 
-		// Fallback to check PayPal Order if Subscription is not available.
-		if ( ! $paypal_payment_approved && ! empty( $paypal_token ) ) {
+		if ( ! empty( $paypal_subscription_id ) ) {
+			if ( ! $paypal_subscription_data ) {
+				$paypal_subscription_data = $this->get_paypal_subscription( $paypal_subscription_id );
+			}
+
+			if ( $paypal_subscription_data && in_array( $paypal_subscription_data->status ?? '', [ 'ACTIVE', 'APPROVED' ], true ) ) {
+				$paypal_payment_approved = true;
+
+				if ( $paypal_subscription_id !== $stored_subscription_id ) {
+					$order->update_meta_data( $this->get_meta_key( 'subscription_id' ), $paypal_subscription_id );
+					$order->save();
+				}
+			}
+		}
+
+		// Fallback to check PayPal Order if Subscription is not available. It must be one PayPal made for this order.
+		if ( ! $paypal_payment_approved && self::is_paypal_resource_id( $paypal_token ) ) {
 			$paypal_order_data = $this->get_paypal_order( $paypal_token );
 
-			if ( $paypal_order_data && in_array( $paypal_order_data->status ?? '', [ 'APPROVED', 'COMPLETED' ], true ) ) {
+			if (
+				$paypal_order_data
+				&& in_array( $paypal_order_data->status ?? '', [ 'APPROVED', 'COMPLETED' ], true )
+				&& self::paypal_order_belongs_to( $paypal_order_data, $order )
+			) {
 				$paypal_payment_approved = true;
 			}
 		}
@@ -443,6 +480,51 @@ class Paypal extends \WC_Payment_Gateway {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Whether a value has the shape of a PayPal subscription or order id.
+	 *
+	 * PayPal ids are upper-case letters, digits and hyphens. Anything else is not
+	 * one, and must not be put into an API URL.
+	 *
+	 * @param mixed $id Candidate id.
+	 */
+	public static function is_paypal_resource_id( $id ): bool {
+		return is_string( $id ) && 1 === preg_match( '/^[A-Z0-9-]{1,64}$/', $id );
+	}
+
+	/**
+	 * Whether a PayPal `custom_id` names this WooCommerce order, by id or key.
+	 *
+	 * @param mixed    $custom_id `custom_id` PayPal returned.
+	 * @param WC_Order $order     Order.
+	 */
+	public static function paypal_custom_id_matches( $custom_id, $order ): bool {
+		$custom_id = is_scalar( $custom_id ) ? (string) $custom_id : '';
+		if ( '' === $custom_id ) {
+			return false;
+		}
+
+		return (string) $order->get_id() === $custom_id || (string) $order->get_order_key() === $custom_id;
+	}
+
+	/**
+	 * Whether a PayPal checkout order was made for this WooCommerce order.
+	 *
+	 * @param object   $paypal_order PayPal order data.
+	 * @param WC_Order $order        Order.
+	 */
+	public static function paypal_order_belongs_to( $paypal_order, $order ): bool {
+		foreach ( (array) ( $paypal_order->purchase_units ?? [] ) as $unit ) {
+			foreach ( [ 'custom_id', 'invoice_id', 'reference_id' ] as $field ) {
+				if ( self::paypal_custom_id_matches( $unit->$field ?? '', $order ) ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -480,7 +562,7 @@ class Paypal extends \WC_Payment_Gateway {
 	public function process_webhook() {
 		// Get raw webhook data.
 		$raw_body = file_get_contents( 'php://input' );
-		$headers  = function_exists( 'getallheaders' ) ? getallheaders() : [];
+		$headers  = function_exists( 'getallheaders' ) ? (array) getallheaders() : [];
 
 		if ( empty( $raw_body ) ) {
 			subscrpt_write_log( 'PayPal webhook data is empty.' );
@@ -524,7 +606,9 @@ class Paypal extends \WC_Payment_Gateway {
 		if ( empty( $wpsubs_id ) && ! empty( $paypal_subscription_id ) ) {
 			$chk_orders = wc_get_orders(
 				[
+					// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Required for this lookup.
 					'meta_key'   => $this->get_meta_key( 'subscription_id' ),
+					// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Required for this lookup.
 					'meta_value' => $paypal_subscription_id,
 					'limit'      => 1,
 				]
@@ -581,9 +665,11 @@ class Paypal extends \WC_Payment_Gateway {
 			}
 		}
 
-		// Gate subscription events only when both $order and $wpsubs_id are unresolved.
-		// Transaction events resolve $order internally; subscription events can use $wpsubs_id directly.
-		if ( empty( $order ) && empty( $wpsubs_id ) && in_array( $event, $subscription_events, true ) ) {
+		// Gate ALL events when both $order and $wpsubs_id are unresolved — return 425 so PayPal
+		// retries. Previously this guard was subscription-events-only; transaction events (e.g.
+		// PAYMENT.SALE.COMPLETED) fell through and returned a 404 which PayPal treats as a
+		// permanent failure and never retries, leaving the renewal order in "pending" forever.
+		if ( empty( $order ) && empty( $wpsubs_id ) ) {
 			$log_message = sprintf(
 				// translators: %s: event name.
 				__( 'PayPal webhook received [%s]. Order not found. Queuing for retry.', 'subscription' ),
@@ -618,6 +704,12 @@ class Paypal extends \WC_Payment_Gateway {
 	 * @param string $raw_body Webhook raw body from PayPal.
 	 */
 	public function verify_webhook( array $headers, string $raw_body ) {
+		// The webhook ID is part of the signed message; without it any signature is meaningless.
+		if ( empty( $this->webhook_id ) ) {
+			subscrpt_write_log( 'PayPal webhook: Webhook ID is not configured. Cannot verify webhook.' );
+			wp_die( 'Error: Webhook ID not configured. Cannot verify webhook.', '403 Forbidden', array( 'response' => 403 ) );
+		}
+
 		// Get PayPal Access Token.
 		$access_token = $this->get_paypal_access_token();
 		if ( ! $access_token ) {
@@ -625,13 +717,16 @@ class Paypal extends \WC_Payment_Gateway {
 			wp_die( 'Error: Access token not available. Cannot verify webhook.', '401 Unauthorized', array( 'response' => 401 ) );
 		}
 
+		// Header names arrive in any case (lowercase over HTTP/2), so look them up upper-cased.
+		$headers = array_change_key_case( $headers, CASE_UPPER );
+
 		// Prepare the request data to verify the webhook.
 		$payload = [
-			'auth_algo'         => $headers['PAYPAL-AUTH-ALGO'] ?? $headers['Paypal-Auth-Algo'] ?? '',
-			'cert_url'          => $headers['PAYPAL-CERT-URL'] ?? $headers['Paypal-Cert-Url'] ?? '',
-			'transmission_id'   => $headers['PAYPAL-TRANSMISSION-ID'] ?? $headers['Paypal-Transmission-Id'] ?? '',
-			'transmission_sig'  => $headers['PAYPAL-TRANSMISSION-SIG'] ?? $headers['Paypal-Transmission-Sig'] ?? '',
-			'transmission_time' => $headers['PAYPAL-TRANSMISSION-TIME'] ?? $headers['Paypal-Transmission-Time'] ?? '',
+			'auth_algo'         => $headers['PAYPAL-AUTH-ALGO'] ?? '',
+			'cert_url'          => $headers['PAYPAL-CERT-URL'] ?? '',
+			'transmission_id'   => $headers['PAYPAL-TRANSMISSION-ID'] ?? '',
+			'transmission_sig'  => $headers['PAYPAL-TRANSMISSION-SIG'] ?? '',
+			'transmission_time' => $headers['PAYPAL-TRANSMISSION-TIME'] ?? '',
 			'webhook_id'        => $this->webhook_id ?? '',
 			'webhook_event'     => $raw_body,
 		];
@@ -716,19 +811,30 @@ class Paypal extends \WC_Payment_Gateway {
 			]
 		);
 
+		// Only ever fetch a certificate PayPal itself serves.
+		$cert_url = (string) $payload['cert_url'];
+		if ( ! self::is_paypal_cert_url( $cert_url ) ) {
+			subscrpt_write_log( 'PayPal webhook manual verification: rejected certificate URL ' . esc_url_raw( $cert_url ) );
+			return false;
+		}
+
 		// Fetch & cache cert
-		$cert_url  = esc_url_raw( $payload['cert_url'] );
 		$cache_key = 'paypal_cert_' . md5( $cert_url );
 
 		$cert_pem = get_transient( $cache_key );
 
 		if ( ! $cert_pem ) {
-			$response = wp_remote_get( $cert_url, [ 'timeout' => 20 ] );
-			if ( is_wp_error( $response ) ) {
+			$response = wp_safe_remote_get( $cert_url, [ 'timeout' => 20 ] );
+			if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
 				return false;
 			}
 
 			$cert_pem = wp_remote_retrieve_body( $response );
+			if ( ! self::is_valid_paypal_cert( $cert_pem ) ) {
+				subscrpt_write_log( 'PayPal webhook manual verification: certificate is not a valid PayPal certificate.' );
+				return false;
+			}
+
 			set_transient( $cache_key, $cert_pem, DAY_IN_SECONDS );
 		}
 
@@ -755,6 +861,53 @@ class Paypal extends \WC_Payment_Gateway {
 	}
 
 	/**
+	 * Whether a webhook certificate URL points at PayPal's certificate endpoint.
+	 *
+	 * @param string $cert_url Certificate URL from the `PAYPAL-CERT-URL` header.
+	 */
+	public static function is_paypal_cert_url( string $cert_url ): bool {
+		$parts = wp_parse_url( $cert_url );
+
+		if ( empty( $parts['scheme'] ) || 'https' !== strtolower( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return false;
+		}
+
+		if ( isset( $parts['port'] ) || isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return false;
+		}
+
+		$host = strtolower( $parts['host'] );
+		if ( '.paypal.com' !== substr( $host, -11 ) ) {
+			return false;
+		}
+
+		return 0 === strpos( $parts['path'] ?? '', '/v1/notifications/certs/' );
+	}
+
+	/**
+	 * Whether a PEM certificate parses and is inside its validity window.
+	 *
+	 * Origin is proven by is_paypal_cert_url() plus TLS verification on the fetch.
+	 *
+	 * @param string $cert_pem PEM encoded certificate.
+	 */
+	public static function is_valid_paypal_cert( string $cert_pem ): bool {
+		if ( '' === $cert_pem || ! function_exists( 'openssl_x509_parse' ) ) {
+			return false;
+		}
+
+		$cert = openssl_x509_parse( $cert_pem );
+		if ( empty( $cert ) ) {
+			return false;
+		}
+
+		$now = time();
+
+		return ! empty( $cert['validFrom_time_t'] ) && ! empty( $cert['validTo_time_t'] )
+			&& $now >= $cert['validFrom_time_t'] && $now <= $cert['validTo_time_t'];
+	}
+
+	/**
 	 * Process Payment.
 	 *
 	 * @param int $order_id Order ID.
@@ -763,7 +916,15 @@ class Paypal extends \WC_Payment_Gateway {
 	public function process_payment( $order_id ) {
 		$order = wc_get_order( $order_id );
 
-		return $this->process_paypal_payment( $order );
+		$result = $this->process_paypal_payment( $order );
+
+		// WooCommerce shows checkout notices, not the result's message, so a failed
+		// payment would otherwise only show its generic "error processing" notice.
+		if ( 'success' !== ( $result['result'] ?? '' ) && ! empty( $result['response'] ) ) {
+			wc_add_notice( $result['response'], 'error' );
+		}
+
+		return $result;
 	}
 
 	/**
@@ -782,10 +943,36 @@ class Paypal extends \WC_Payment_Gateway {
 			];
 		}
 
-		// Get the first order item.
-		// Based on the logic, the order sould contain only one subscription item.
-		$order_items = $order->get_items();
-		$order_item  = ! empty( $order_items ) ? reset( $order_items ) : null;
+		// Pick the subscription line. The order may also hold regular products
+		// (a mixed cart), which are charged once at signup through the setup fee.
+		$order_item = null;
+		foreach ( $order->get_items() as $item ) {
+			if ( ! $item instanceof WC_Order_Item_Product ) {
+				continue;
+			}
+
+			// A line is a subscription when checkout recorded one for it; a plan
+			// product bought one-time has no relation and is a regular product.
+			if ( ! Helper::get_subscription_from_order_item_id( $item->get_id() ) ) {
+				continue;
+			}
+
+			if ( $order_item ) {
+				return [
+					'result'   => 'error',
+					'redirect' => '',
+					'response' => __( 'PayPal can only bill one subscription per order. Please check out each subscription separately.', 'subscription' ),
+				];
+			}
+
+			$order_item = $item;
+		}
+
+		// No subscription line found: keep the previous behaviour and use the first item.
+		if ( ! $order_item ) {
+			$order_items = $order->get_items();
+			$order_item  = ! empty( $order_items ) ? reset( $order_items ) : null;
+		}
 
 		// Get WooCommerce Product.
 		$wc_product_id   = null;
@@ -805,6 +992,15 @@ class Paypal extends \WC_Payment_Gateway {
 			];
 		}
 
+		// A PayPal plan bills one unit per cycle (its quantity_supported is off).
+		if ( Helper::get_subscription_from_order_item_id( $order_item->get_id() ) && $order_item->get_quantity() > 1 ) {
+			return [
+				'result'   => 'error',
+				'redirect' => '',
+				'response' => __( 'PayPal can only bill one unit of a subscription. Please set the subscription quantity to 1, or choose another payment method.', 'subscription' ),
+			];
+		}
+
 		// Get PayPal Product ID.
 		$paypal_product_id = $this->get_paypal_product_id( $wc_product_id, $access_token );
 
@@ -816,8 +1012,26 @@ class Paypal extends \WC_Payment_Gateway {
 			];
 		}
 
+		// What PayPal must charge for this order: the first charge equals the order
+		// total, renewals carry recurring coupons, and the trial is the one checkout gave.
+		$plan_product = $wc_variation_id ? wc_get_product( $wc_variation_id ) : $wc_product;
+		$schedule     = $plan_product ? $this->get_billing_schedule( $order, $plan_product, $order_item ) : null;
+
+		if ( ! $schedule ) {
+			return [
+				'result'   => 'error',
+				'redirect' => '',
+				'response' => __( 'PayPal cannot bill this order total. Please choose another payment method or check out the subscription separately.', 'subscription' ),
+			];
+		}
+
+		$plan_shape = [
+			'free_first' => $schedule['free_first'],
+			'intro'      => null !== $schedule['intro'],
+		];
+
 		// Get PayPal Plan ID.
-		$paypal_plan_id = $this->get_paypal_plan_id( $wc_product_id, $wc_variation_id, $paypal_product_id, $access_token );
+		$paypal_plan_id = $this->get_paypal_plan_id( $wc_product_id, $wc_variation_id, $paypal_product_id, $access_token, $order_item, $plan_shape );
 
 		if ( ! $paypal_plan_id ) {
 			return [
@@ -834,11 +1048,33 @@ class Paypal extends \WC_Payment_Gateway {
 		// Create Subscription in PayPal.
 		$paypal_subscription_data = [
 			'plan_id'             => $paypal_plan_id,
+			'custom_id'           => (string) $order->get_id(),
 			'application_context' => [
 				'return_url' => $return_url,
 				'cancel_url' => $order->get_cancel_order_url(),
 			],
 		];
+
+		// Per-subscription values on top of the stored plan, which is shared by every
+		// buyer of the product and is not changed. The setup fee carries the signup fee,
+		// shipping, tax, fees and any regular products on the order (charged once).
+		$currency      = get_woocommerce_currency();
+		$terms         = $this->get_billing_terms( $plan_product, $order_item );
+		$plan_override = [
+			'payment_preferences' => [
+				'setup_fee' => [
+					'value'         => self::format_paypal_amount( $schedule['setup_fee'], $currency ),
+					'currency_code' => $currency,
+				],
+			],
+		];
+
+		$cycle_overrides = self::build_cycle_overrides( $schedule, $terms['price'], $terms['total_cycles'], $currency );
+		if ( $cycle_overrides ) {
+			$plan_override['billing_cycles'] = $cycle_overrides;
+		}
+
+		$paypal_subscription_data['plan'] = $plan_override;
 
 		$paypal_subscription = $this->create_paypal_subscription( $paypal_subscription_data, $access_token );
 
@@ -925,15 +1161,17 @@ class Paypal extends \WC_Payment_Gateway {
 	 * @param int    $wc_variation_id WooCommerce Variation ID.
 	 * @param string $paypal_product_id PayPal Product ID.
 	 * @param string $access_token  PayPal Access Token.
+	 * @param mixed  $order_item    Order item; when it carries a selected plan, the PayPal plan is built from it.
+	 * @param array  $shape         Billing cycle layout, see generate_plan_data().
 	 */
-	public function get_paypal_plan_id( int $wc_product_id, int $wc_variation_id, string $paypal_product_id, string $access_token ): ?string {
+	public function get_paypal_plan_id( int $wc_product_id, int $wc_variation_id, string $paypal_product_id, string $access_token, $order_item = null, array $shape = [] ): ?string {
 		$wc_product = wc_get_product( $wc_product_id );
 		if ( 0 !== $wc_variation_id ) {
 			$wc_product = wc_get_product( $wc_variation_id );
 		}
 
 		// Generate fingerprint of current critical billing fields (price, currency, interval, trial, signup fee, cycles).
-		$fingerprint = $this->generate_plan_fingerprint( $wc_product );
+		$fingerprint = $this->generate_plan_fingerprint( $wc_product, $order_item, $shape );
 
 		// Load stored plans array from product meta.
 		$stored_plans = get_post_meta( $wc_product_id, $this->get_meta_key( 'plans' ), true );
@@ -949,7 +1187,7 @@ class Paypal extends \WC_Payment_Gateway {
 		}
 
 		// No matching plan found — create a new one for the current configuration.
-		$plan_data   = $this->generate_plan_data( $wc_product, $paypal_product_id );
+		$plan_data   = $this->generate_plan_data( $wc_product, $paypal_product_id, $order_item, $shape );
 		$paypal_plan = $this->create_paypal_plan( $plan_data, $access_token );
 
 		if ( $paypal_plan ) {
@@ -988,6 +1226,71 @@ class Paypal extends \WC_Payment_Gateway {
 
 		// Return PayPal product or null.
 		return $paypal_product;
+	}
+
+	/**
+	 * Tell whether a sale on a completed order without a transaction ID is a renewal.
+	 *
+	 * The initial sale is charged at checkout, so it is created within a day of the order.
+	 * A free-trial or zero-total order has no initial sale, and a later sale is a renewal.
+	 *
+	 * @param WC_Order $order        The completed order that has no transaction ID.
+	 * @param array    $webhook_data Webhook data from PayPal.
+	 */
+	private function is_renewal_sale( WC_Order $order, array $webhook_data ): bool {
+		if ( (float) $order->get_total() <= 0 ) {
+			return true;
+		}
+
+		$sale_time   = strtotime( (string) ( $webhook_data['resource']['create_time'] ?? '' ) );
+		$order_stamp = $order->get_date_created() ? $order->get_date_created()->getTimestamp() : 0;
+
+		return $sale_time && $order_stamp && ( $sale_time - $order_stamp ) > DAY_IN_SECONDS;
+	}
+
+	/**
+	 * Copy the PayPal payment method onto a renewal order.
+	 *
+	 * Hooked to `subscrpt_before_saving_renewal_order`. A renewal order is created without
+	 * a payment method, and the subscription then points at it, so without this every
+	 * PayPal check that reads the subscription's order fails from the first renewal on.
+	 *
+	 * @param WC_Order $new_order Renewal order.
+	 * @param WC_Order $old_order Order the renewal is created from.
+	 * @return WC_Order
+	 */
+	public function copy_payment_method_to_renewal( $new_order, $old_order ) {
+		if ( $new_order instanceof WC_Order && $old_order instanceof WC_Order && $old_order->get_payment_method() === $this->id ) {
+			$new_order->set_payment_method( $this->id );
+			$new_order->set_payment_method_title( $old_order->get_payment_method_title() );
+		}
+
+		return $new_order;
+	}
+
+	/**
+	 * Keep a PayPal-managed subscription from expiring while PayPal is still billing it.
+	 *
+	 * Hooked to `subscrpt_should_expire_subscription`. PayPal may bill later than the
+	 * WPSubscription due date, so an active PayPal subscription gets a three day grace.
+	 *
+	 * @param bool $should_expire   Whether the cron should expire the subscription.
+	 * @param int  $subscription_id Subscription ID.
+	 */
+	public function maybe_hold_expiry( $should_expire, $subscription_id ) {
+		$order = $should_expire ? wc_get_order( (int) get_post_meta( $subscription_id, '_subscrpt_order_id', true ) ) : null;
+		if ( ! $order || $order->get_payment_method() !== $this->id ) {
+			return $should_expire;
+		}
+
+		$status = get_post_meta( $subscription_id, $this->get_meta_key( 'paypal_subs_status' ), true );
+		$next   = (int) get_post_meta( $subscription_id, '_subscrpt_next_date', true );
+
+		if ( 'active' === $status && $next > 0 && time() < $next + ( 3 * DAY_IN_SECONDS ) ) {
+			return false;
+		}
+
+		return $should_expire;
 	}
 
 	/**
@@ -1034,8 +1337,31 @@ class Paypal extends \WC_Payment_Gateway {
 							);
 							subscrpt_write_log( $log_message );
 							wp_die( esc_html( $log_message ), '200 Success', array( 'response' => 200 ) );
+						} elseif ( $existing_txn && $existing_txn !== $transaction_id && 'new' === ( $latest_row->type ?? '' ) && $this->is_signup_sale( (string) $subscription_id ) ) {
+							// A setup fee (signup fee, or regular products on the order) and the first
+							// cycle are separate sales at signup. The second one belongs to the same order.
+							$this->record_sale( $latest_order, $transaction_id, (float) ( $webhook_data['resource']['amount']['total'] ?? 0 ) );
+							// translators: %s: transaction id.
+							$latest_order->add_order_note( sprintf( __( 'PayPal signup payment recorded by webhook. Transaction ID: %s', 'subscription' ), $transaction_id ) );
+							$latest_order->save();
+
+							$log_message = sprintf(
+								// translators: %s: transaction id.
+								__( 'Transaction webhook [PAYMENT.SALE.COMPLETED] recorded signup transaction #%s on the subscription order.', 'subscription' ),
+								$transaction_id
+							);
+							subscrpt_write_log( $log_message );
+							wp_die( esc_html( $log_message ), '200 Success', array( 'response' => 200 ) );
 						} elseif ( $existing_txn && $existing_txn !== $transaction_id ) {
 							// Order already has a different transaction — this is a renewal payment.
+							$order = Helper::create_renewal_order( $wpsubs_id );
+							if ( $order ) {
+								// translators: %s: transaction id.
+								$order->add_order_note( sprintf( __( 'Renewal order created by PayPal webhook. Transaction ID: %s', 'subscription' ), $transaction_id ) );
+								$order->save();
+							}
+						} elseif ( $latest_order->has_status( 'completed' ) && $this->is_renewal_sale( $latest_order, $webhook_data ) ) {
+							// The completed parent order never receives a renewal payment (a trial has no initial sale).
 							$order = Helper::create_renewal_order( $wpsubs_id );
 							if ( $order ) {
 								// translators: %s: transaction id.
@@ -1073,6 +1399,7 @@ class Paypal extends \WC_Payment_Gateway {
 				}
 
 				$order->set_transaction_id( $transaction_id );
+				$this->record_sale( $order, $transaction_id, (float) ( $webhook_data['resource']['amount']['total'] ?? 0 ) );
 
 				// If already completed (e.g. thank-you page ran first), just record the transaction ID.
 				if ( $order->has_status( 'completed' ) ) {
@@ -1293,6 +1620,12 @@ class Paypal extends \WC_Payment_Gateway {
 		$order_id = get_post_meta( $subscription_id, '_subscrpt_order_id', true );
 		$order    = wc_get_order( $order_id );
 
+		// Without its order the gateway is unknown, so there is nothing to cancel in PayPal.
+		if ( ! $order ) {
+			subscrpt_write_log( "Order #{$order_id} not found. Skipping PayPal cancellation for subscription #{$subscription_id}." );
+			return;
+		}
+
 		// Get order payment method
 		$payment_method = $order->get_payment_method();
 
@@ -1323,6 +1656,9 @@ class Paypal extends \WC_Payment_Gateway {
 				// Get order ID from history.
 				$order_id = $history->order_id ?? null;
 				$order    = wc_get_order( $order_id );
+				if ( ! $order ) {
+					continue;
+				}
 
 				// Get PayPal subscription ID from order meta.
 				$tmp_paypal_subs_id = $order->get_meta( $this->get_meta_key( 'subscription_id' ) );
@@ -1386,6 +1722,41 @@ class Paypal extends \WC_Payment_Gateway {
 	}
 
 	/**
+	 * Get a readable error message from a failed PayPal API call.
+	 *
+	 * PayPal's top-level message is generic (e.g. "The requested action could not be performed,
+	 * semantically incorrect, or failed business validation."). The actual reason is in `details`,
+	 * so append each issue, field and description, plus the debug ID PayPal support asks for.
+	 *
+	 * @param array|\WP_Error $response      Response from wp_remote_*.
+	 * @param object|null     $response_data Decoded response body.
+	 * @return string
+	 */
+	public function get_paypal_error_message( $response, ?object $response_data ): string {
+		if ( is_wp_error( $response ) ) {
+			return $response->get_error_message();
+		}
+
+		$message = $response_data->error_description ?? $response_data->message ?? 'Unknown error';
+
+		$details = [];
+		foreach ( (array) ( $response_data->details ?? [] ) as $detail ) {
+			$issue     = $detail->issue ?? '';
+			$field     = ! empty( $detail->field ) ? ' (' . $detail->field . ')' : '';
+			$details[] = trim( $issue . $field . ( ! empty( $detail->description ) ? ': ' . $detail->description : '' ) );
+		}
+		if ( ! empty( $details ) ) {
+			$message .= ' Details: ' . implode( '; ', $details );
+		}
+
+		if ( ! empty( $response_data->debug_id ) ) {
+			$message .= ' (PayPal debug ID: ' . $response_data->debug_id . ')';
+		}
+
+		return $message;
+	}
+
+	/**
 	 * Get Prefixed Meta Key.
 	 * Prefix the key with '_wp_subs_' to avoid possible conflicts with other plugins.
 	 *
@@ -1438,30 +1809,469 @@ class Paypal extends \WC_Payment_Gateway {
 	}
 
 	/**
+	 * Whether a sale on a PayPal subscription is still part of its signup.
+	 *
+	 * At signup PayPal charges the setup fee and the first cycle as separate
+	 * sales, both within the first billing cycle (a trial is the first cycle).
+	 *
+	 * @param string $paypal_subscription_id PayPal subscription id.
+	 * @return bool
+	 */
+	private function is_signup_sale( string $paypal_subscription_id ): bool {
+		$paypal_subscription = $paypal_subscription_id ? $this->get_paypal_subscription( $paypal_subscription_id ) : null;
+		if ( ! $paypal_subscription ) {
+			return false;
+		}
+
+		$cycles_completed = 0;
+		foreach ( (array) ( $paypal_subscription->billing_info->cycle_executions ?? [] ) as $cycle ) {
+			$cycles_completed += (int) ( $cycle->cycles_completed ?? 0 );
+		}
+
+		return $cycles_completed <= 1;
+	}
+
+	/**
+	 * Remember a PayPal sale and its amount on the order it paid for, for refunds.
+	 *
+	 * @param WC_Order $order          The order.
+	 * @param string   $transaction_id PayPal sale id.
+	 * @param float    $amount         Sale amount.
+	 */
+	private function record_sale( WC_Order $order, string $transaction_id, float $amount ): void {
+		$sales = $order->get_meta( '_wpsubs_paypal_sales' );
+		$sales = is_array( $sales ) ? $sales : [];
+
+		$sales[ $transaction_id ] = $amount;
+		$order->update_meta_data( '_wpsubs_paypal_sales', $sales );
+	}
+
+	/**
+	 * Billing schedule PayPal must follow for an order.
+	 *
+	 * @param WC_Order   $order      The order.
+	 * @param WC_Product $wc_product Subscription product (simple or variation) the plan is built from.
+	 * @param mixed      $order_item Order item carrying the selected plan, or null.
+	 * @return array|null See build_billing_schedule().
+	 */
+	private function get_billing_schedule( WC_Order $order, WC_Product $wc_product, $order_item = null ): ?array {
+		$terms     = $this->get_billing_terms( $wc_product, $order_item );
+		$recurring = $terms['price'];
+		$renewals  = -1;
+
+		$discounts = $this->get_recurring_discounts( $order, $wc_product );
+		if ( $discounts['coupons'] ) {
+			$discounted = self::apply_recurring_discounts( $terms['base_price'], $discounts['coupons'] );
+			$recurring  = (float) wc_get_price_including_tax( $wc_product, [ 'price' => $discounted ] );
+			$renewals   = $discounts['renewals'];
+		}
+
+		return self::build_billing_schedule(
+			(float) $order->get_total(),
+			$terms['price'],
+			$recurring,
+			$renewals,
+			$terms['trial_count'] > 0,
+			$terms['total_cycles'],
+			self::get_paypal_currency_decimals( get_woocommerce_currency() )
+		);
+	}
+
+	/**
+	 * Coupons on an order whose discount also applies to this subscription's renewals.
+	 *
+	 * @param WC_Order   $order      The order.
+	 * @param WC_Product $wc_product Subscription product (simple or variation).
+	 * @return array{coupons: array<int, array{type: string, amount: float}>, renewals: int} Coupons, and how
+	 *         many renewals they cover (-1 for every renewal).
+	 */
+	private function get_recurring_discounts( WC_Order $order, WC_Product $wc_product ): array {
+		$coupons = [];
+		$limits  = [];
+
+		foreach ( $order->get_items( 'coupon' ) as $coupon_line ) {
+			$coupon = new \WC_Coupon( $coupon_line->get_code() );
+
+			/** This filter is documented in includes/Illuminate/Helper.php */
+			if ( ! apply_filters( 'subscrpt_coupon_is_recurring', false, $coupon, '' ) ) {
+				continue;
+			}
+
+			/** This filter is documented in includes/Illuminate/Helper.php */
+			$limit = (int) apply_filters( 'subscrpt_coupon_recurring_limit', 0, $coupon, '' );
+
+			// A limit of one covers the initial payment only.
+			if ( 1 === $limit ) {
+				continue;
+			}
+
+			if ( $coupon->is_type( wc_get_product_coupon_types() ) && ! $coupon->is_valid_for_product( $wc_product ) ) {
+				continue;
+			}
+
+			$coupons[] = [
+				'type'   => (string) $coupon->get_discount_type(),
+				'amount' => (float) $coupon->get_amount(),
+			];
+
+			if ( $limit > 0 ) {
+				$limits[] = $limit;
+			}
+		}
+
+		return [
+			'coupons'  => $coupons,
+			// The limit counts the initial payment. The earliest limit ends the discounted price.
+			'renewals' => $limits ? min( $limits ) - 1 : -1,
+		];
+	}
+
+	/**
+	 * Recurring price after recurring coupons, as a renewal order holding this one line computes it.
+	 *
+	 * Discounts are computed on the price (not one after another) and never take it below zero.
+	 *
+	 * @param float $price   Recurring price, as entered in the store.
+	 * @param array $coupons Coupons, each `[ 'type' => percent|fixed_product|fixed_cart, 'amount' => float ]`.
+	 * @return float
+	 */
+	public static function apply_recurring_discounts( float $price, array $coupons ): float {
+		$discount = 0.0;
+
+		foreach ( $coupons as $coupon ) {
+			$amount = max( 0.0, (float) ( $coupon['amount'] ?? 0 ) );
+
+			switch ( $coupon['type'] ?? '' ) {
+				case 'percent':
+					$discount += $price * min( 100.0, $amount ) / 100;
+					break;
+				case 'fixed_product':
+				case 'fixed_cart':
+					$discount += $amount;
+					break;
+			}
+		}
+
+		return max( 0.0, $price - min( $price, $discount ) );
+	}
+
+	/**
+	 * Billing schedule that makes PayPal charge what WooCommerce charges.
+	 *
+	 * Today PayPal charges the setup fee, plus the first priced cycle unless the plan
+	 * starts with a free cycle. The order total goes to the setup fee, so:
+	 *
+	 * - with a trial, the free first cycle is the trial (as before);
+	 * - without one, when the order total is at least the first cycle, the setup fee is
+	 *   the difference (as before);
+	 * - without one, when the order total is below the first cycle (a first-payment
+	 *   discount), the first period is a free cycle and the setup fee is the order total.
+	 *
+	 * Renewals are charged at the recurring price after recurring coupons. A discount for
+	 * a limited number of renewals is a discounted cycle before the regular one.
+	 *
+	 * @param float $order_total         Order total.
+	 * @param float $regular_price       Plan price, tax included.
+	 * @param float $recurring_price     Price after recurring coupons, tax included.
+	 * @param int   $discounted_renewals Renewals the recurring price covers, -1 for every renewal.
+	 * @param bool  $has_trial           Whether checkout gave this customer a trial.
+	 * @param int   $max_payments        Payments the subscription runs for, 0 for no end.
+	 * @param int   $decimals            Decimal places of the currency on PayPal.
+	 * @return array{setup_fee: float, free_first: string, intro: array{price: float, cycles: int}|null, regular: array{price: float, cycles: int}}|null
+	 *         `free_first` is '' (none), 'trial' or 'period'. Null when PayPal cannot bill the order.
+	 */
+	public static function build_billing_schedule( float $order_total, float $regular_price, float $recurring_price, int $discounted_renewals, bool $has_trial, int $max_payments, int $decimals = 2 ): ?array {
+		$total     = round( $order_total, $decimals );
+		$full      = round( $regular_price, $decimals );
+		$recurring = round( $recurring_price, $decimals );
+		$limited   = $discounted_renewals > 0 && abs( $recurring - $full ) > 0;
+
+		$free_first = '';
+		if ( $has_trial ) {
+			$free_first = 'trial';
+		} elseif ( $total < $recurring ) {
+			$free_first = 'period';
+		}
+
+		$setup_fee = '' === $free_first ? self::calculate_setup_fee( $total, $recurring, false, $decimals ) : $total;
+
+		// Priced cycles PayPal runs. A free first period stands for the first payment;
+		// a trial keeps the count it always had.
+		$priced = 'period' === $free_first ? $max_payments - 1 : $max_payments;
+		if ( $max_payments > 0 && $priced < 1 ) {
+			return null;
+		}
+		$priced = max( 0, $priced );
+
+		$intro   = null;
+		$regular = [
+			'price'  => $limited ? $full : $recurring,
+			'cycles' => $priced,
+		];
+
+		if ( $limited ) {
+			// The first cycle is discounted too when it is charged today.
+			$intro_cycles = min( 999, $discounted_renewals + ( '' === $free_first ? 1 : 0 ) );
+
+			if ( 0 === $priced || $intro_cycles < $priced ) {
+				$intro             = [
+					'price'  => $recurring,
+					'cycles' => $intro_cycles,
+				];
+				$regular['cycles'] = 0 === $priced ? 0 : $priced - $intro_cycles;
+			} else {
+				// The discount covers every payment.
+				$regular['price'] = $recurring;
+			}
+		}
+
+		return [
+			'setup_fee'  => (float) $setup_fee,
+			'free_first' => $free_first,
+			'intro'      => $intro,
+			'regular'    => $regular,
+		];
+	}
+
+	/**
+	 * Billing cycle layout of a plan, in sequence order.
+	 *
+	 * @param string $free_first '' (none), 'trial' or 'period'.
+	 * @param bool   $intro      Whether a discounted cycle runs before the regular one.
+	 * @return string[] Roles: 'free', 'intro', 'regular'.
+	 */
+	public static function get_cycle_layout( string $free_first, bool $intro ): array {
+		$layout = [];
+		if ( '' !== $free_first ) {
+			$layout[] = 'free';
+		}
+		if ( $intro ) {
+			$layout[] = 'intro';
+		}
+		$layout[] = 'regular';
+
+		return $layout;
+	}
+
+	/**
+	 * Billing cycle overrides for a subscription, where the schedule differs from its plan.
+	 *
+	 * The plan's cycles are priced at the plan price and its regular cycle runs the plan's
+	 * cycle count, so a plain order sends none. PayPal only lets a subscription reprice or
+	 * recount the plan's own cycles, by sequence.
+	 *
+	 * @param array  $schedule     Schedule from build_billing_schedule().
+	 * @param float  $plan_price   Price of the plan's priced cycles.
+	 * @param int    $plan_cycles  Cycle count of the plan's regular cycle.
+	 * @param string $currency     ISO currency code.
+	 * @return array
+	 */
+	public static function build_cycle_overrides( array $schedule, float $plan_price, int $plan_cycles, string $currency ): array {
+		$overrides = [];
+		$layout    = self::get_cycle_layout( $schedule['free_first'], null !== $schedule['intro'] );
+
+		foreach ( $layout as $index => $role ) {
+			if ( 'free' === $role ) {
+				continue;
+			}
+
+			$cycle = 'intro' === $role ? $schedule['intro'] : $schedule['regular'];
+			$base  = 'intro' === $role ? 1 : $plan_cycles;
+
+			$same_price = self::format_paypal_amount( $cycle['price'], $currency ) === self::format_paypal_amount( $plan_price, $currency );
+			if ( $same_price && (int) $cycle['cycles'] === $base ) {
+				continue;
+			}
+
+			$overrides[] = [
+				'sequence'       => $index + 1,
+				'total_cycles'   => (int) $cycle['cycles'],
+				'pricing_scheme' => [
+					'fixed_price' => [
+						'value'         => self::format_paypal_amount( $cycle['price'], $currency ),
+						'currency_code' => $currency,
+					],
+				],
+			];
+		}
+
+		return $overrides;
+	}
+
+	/**
+	 * Setup fee for a first charge of `$order_total`.
+	 *
+	 * PayPal's first charge is the setup fee plus the first regular cycle, or the
+	 * setup fee alone when the plan starts with a (free) trial cycle. Both amounts
+	 * are rounded to the currency's precision first, so they add up exactly.
+	 *
+	 * @param float $order_total Order total.
+	 * @param float $cycle_price Recurring price of the plan, tax included.
+	 * @param bool  $has_trial   Whether the plan starts with a trial cycle.
+	 * @param int   $decimals    Decimal places of the currency on PayPal.
+	 * @return float|null Setup fee, or null when the order total is below the first cycle.
+	 */
+	public static function calculate_setup_fee( float $order_total, float $cycle_price, bool $has_trial, int $decimals = 2 ): ?float {
+		$first_cycle = $has_trial ? 0.0 : round( $cycle_price, $decimals );
+		$setup_fee   = round( round( $order_total, $decimals ) - $first_cycle, $decimals );
+
+		if ( $setup_fee < 0 ) {
+			return null;
+		}
+
+		// Avoid sending "-0".
+		return $setup_fee + 0.0;
+	}
+
+	/**
+	 * Decimal places PayPal accepts for a currency's amounts.
+	 *
+	 * @param string $currency ISO currency code.
+	 * @return int
+	 */
+	public static function get_paypal_currency_decimals( string $currency ): int {
+		// PayPal does not accept decimals in these currencies.
+		return in_array( strtoupper( $currency ), [ 'HUF', 'JPY', 'TWD' ], true ) ? 0 : 2;
+	}
+
+	/**
+	 * Parse a stored trial such as "7 days" into its length and unit.
+	 *
+	 * @param mixed $trial Stored trial, or empty for none.
+	 * @return array{0: int, 1: string} Length (0 for no trial) and unit.
+	 */
+	public static function parse_trial( $trial ): array {
+		if ( is_scalar( $trial ) && preg_match( '/^\s*(\d+)\s*([a-z]+)/i', (string) $trial, $matches ) && (int) $matches[1] > 0 ) {
+			return [ (int) $matches[1], strtolower( $matches[2] ) ];
+		}
+
+		return [ 0, 'days' ];
+	}
+
+	/**
+	 * The trial checkout recorded on an order item (`_subscrpt_meta`).
+	 *
+	 * @param mixed $item_meta The item's `_subscrpt_meta`.
+	 * @return array{0: int, 1: string}|null Length and unit (length 0 when no trial was given), or null when nothing was recorded.
+	 */
+	public static function parse_recorded_trial( $item_meta ): ?array {
+		if ( ! is_array( $item_meta ) || ! array_key_exists( 'trial', $item_meta ) ) {
+			return null;
+		}
+
+		return self::parse_trial( $item_meta['trial'] );
+	}
+
+	/**
+	 * Format an amount the way PayPal accepts it for a currency.
+	 *
+	 * @param float  $amount   Amount.
+	 * @param string $currency ISO currency code.
+	 * @return string
+	 */
+	public static function format_paypal_amount( float $amount, string $currency ): string {
+		$decimals = self::get_paypal_currency_decimals( $currency );
+
+		// Round first, so a value such as -0.001 is sent as "0".
+		return number_format( round( $amount, $decimals ) + 0.0, $decimals, '.', '' );
+	}
+
+	/**
+	 * Resolve the billing terms PayPal must charge for an order item.
+	 *
+	 * An item that carries a selected plan (`_subscrpt_plan_id`) bills on that plan's
+	 * interval, trial, length and price. Anything else falls back to the legacy product timing.
+	 *
+	 * @param WC_Product $wc_product WooCommerce product (simple or variation).
+	 * @param mixed      $order_item Order item, or null.
+	 * @return array{base_price: float, price: float, interval: string, interval_count: int, trial_interval: string, trial_count: int, signup_fee: float, total_cycles: int}
+	 */
+	private function get_billing_terms( WC_Product $wc_product, $order_item = null ): array {
+		if ( $order_item instanceof WC_Order_Item_Product && $order_item->get_meta( '_subscrpt_plan_id' ) ) {
+			$terms = $order_item->get_meta( '_subscrpt_plan_terms' );
+			$terms = is_array( $terms ) ? $terms : [];
+
+			// The trial is stored as a string such as "7 days".
+			list( $trial_count, $trial_unit ) = self::parse_trial( $terms['trial'] ?? null );
+			$trial_interval                   = $this->convert_paypal_interval( $trial_unit );
+
+			$plan_price = (float) $order_item->get_meta( '_subscrpt_plan_price' );
+
+			return [
+				'base_price'     => $plan_price,
+				'price'          => (float) wc_get_price_including_tax( $wc_product, [ 'price' => $plan_price ] ),
+				'interval'       => $this->convert_paypal_interval( (string) ( $terms['type'] ?? 'months' ) ),
+				'interval_count' => max( 1, (int) ( $terms['time'] ?? 1 ) ),
+				'trial_interval' => $trial_interval,
+				'trial_count'    => $trial_count,
+				'signup_fee'     => (float) ( $terms['signup_fee'] ?? 0 ),
+				// The cycle count is stored on the item, not inside the terms array.
+				'total_cycles'   => (int) $order_item->get_meta( '_subscrpt_plan_max_no_payment' ),
+			];
+		}
+
+		$wpsubs_product = Subscription::get_subs_product( $wc_product );
+		$meta_cycles    = $wc_product->get_meta( '_subscrpt_max_no_payment' );
+
+		// A recurring product that ends after a number of cycles keeps that length apart.
+		if ( ! $meta_cycles ) {
+			$meta_cycles = $wc_product->get_meta( '_subscrpt_billing_length' );
+		}
+
+		// Checkout records on the item the trial this customer was given (none when
+		// they had one before). Older items without that record use the product's trial.
+		$recorded_trial = $order_item instanceof WC_Order_Item_Product ? self::parse_recorded_trial( $order_item->get_meta( '_subscrpt_meta' ) ) : null;
+
+		return [
+			'base_price'     => (float) $wc_product->get_price(),
+			'price'          => (float) wc_get_price_including_tax( $wc_product ),
+			'interval'       => $this->convert_paypal_interval( $wpsubs_product->get_timing_option() ),
+			'interval_count' => (int) $wpsubs_product->get_timing_per(),
+			'trial_interval' => $this->convert_paypal_interval( $recorded_trial && $recorded_trial[0] > 0 ? $recorded_trial[1] : $wpsubs_product->get_trial_timing_option() ),
+			'trial_count'    => $recorded_trial ? $recorded_trial[0] : (int) $wpsubs_product->get_trial_timing_per(),
+			'signup_fee'     => (float) $wpsubs_product->get_signup_fee(),
+			'total_cycles'   => $meta_cycles ? (int) $meta_cycles : 0,
+		];
+	}
+
+	/**
 	 * Generate a fingerprint hash of all critical billing fields for a product.
 	 *
 	 * The fingerprint encodes every field that determines a distinct PayPal billing
-	 * plan (price, currency, interval, trial, signup fee, cycle count). Two products
-	 * with identical critical fields produce the same fingerprint and can share a plan.
+	 * plan (price, currency, interval, trial, signup fee, cycle count and the selected
+	 * plan). Two configurations with identical critical fields produce the same
+	 * fingerprint and can share a plan.
 	 *
 	 * @param WC_Product $wc_product WooCommerce product (simple or variation).
+	 * @param mixed      $order_item Order item carrying the selected plan, or null.
+	 * @param array      $shape      Billing cycle layout, see generate_plan_data().
 	 * @return string MD5 hash of the critical fields.
 	 */
-	private function generate_plan_fingerprint( WC_Product $wc_product ): string {
-		$wpsubs_product = Subscription::get_subs_product( $wc_product );
-		$meta_cycles    = $wc_product->get_meta( '_subscrpt_max_no_payment' );
-		$total_cycles   = $meta_cycles ? $meta_cycles : 0;
+	private function generate_plan_fingerprint( WC_Product $wc_product, $order_item = null, array $shape = [] ): string {
+		$terms = $this->get_billing_terms( $wc_product, $order_item );
 
 		$data = [
-			'price'          => number_format( (float) wc_get_price_including_tax( $wc_product ), 2, '.', '' ),
+			'price'          => number_format( $terms['price'], 2, '.', '' ),
 			'currency'       => get_woocommerce_currency(),
-			'interval'       => $this->convert_paypal_interval( $wpsubs_product->get_timing_option() ),
-			'interval_count' => (int) $wpsubs_product->get_timing_per(),
-			'trial_interval' => $this->convert_paypal_interval( $wpsubs_product->get_trial_timing_option() ),
-			'trial_count'    => (int) $wpsubs_product->get_trial_timing_per(),
-			'signup_fee'     => number_format( (float) $wpsubs_product->get_signup_fee(), 2, '.', '' ),
-			'total_cycles'   => (int) $total_cycles,
+			'interval'       => $terms['interval'],
+			'interval_count' => $terms['interval_count'],
+			'trial_interval' => $terms['trial_interval'],
+			'trial_count'    => $terms['trial_count'],
+			'signup_fee'     => number_format( $terms['signup_fee'], 2, '.', '' ),
+			'total_cycles'   => $terms['total_cycles'],
 		];
+
+		if ( $order_item instanceof WC_Order_Item_Product && $order_item->get_meta( '_subscrpt_plan_id' ) ) {
+			$data['plan_id'] = (int) $order_item->get_meta( '_subscrpt_plan_id' );
+		}
+
+		// Only the newer layouts add a key, so existing plans keep matching.
+		if ( 'period' === ( $shape['free_first'] ?? '' ) ) {
+			$data['free_first_period'] = true;
+		}
+		if ( ! empty( $shape['intro'] ) ) {
+			$data['intro_cycle'] = true;
+		}
 
 		return md5( wp_json_encode( $data ) );
 	}
@@ -1471,64 +2281,77 @@ class Paypal extends \WC_Payment_Gateway {
 	 *
 	 * @param WC_Product $wc_product WooCommerce Product.
 	 * @param string     $paypal_product_id PayPal Product ID.
+	 * @param mixed      $order_item Order item carrying the selected plan, or null.
+	 * @param array      $shape      Billing cycle layout: `free_first` ('' none, 'trial', or 'period' for a free
+	 *                               first billing period) and `intro` (a discounted cycle before the regular one).
+	 *                               Empty for the product's own layout.
 	 */
-	public function generate_plan_data( WC_Product $wc_product, string $paypal_product_id ): array {
-		// Get WPSubscription wrapped product.
-		// $wpsubs_product type WC_Product
-		$wpsubs_product = Subscription::get_subs_product( $wc_product );
-
+	public function generate_plan_data( WC_Product $wc_product, string $paypal_product_id, $order_item = null, array $shape = [] ): array {
 		// Name.
 		$name = $this->truncate_string( $wc_product->get_name(), 126 );
 
 		// Description.
 		$description = $this->truncate_string( $wc_product->get_short_description(), 126 );
 
-		// Price.
-		$price = wc_get_price_including_tax( $wc_product );
+		// Billing terms from the selected plan, or the legacy product timing.
+		$terms          = $this->get_billing_terms( $wc_product, $order_item );
+		$price          = $terms['price'];
+		$plan_length    = $terms['interval_count'];
+		$plan_interval  = $terms['interval'];
+		$trial_length   = $terms['trial_count'];
+		$trial_interval = $terms['trial_interval'];
+		$signup_fee     = $terms['signup_fee'];
+		$total_cycles   = $terms['total_cycles'];
 
-		// Recurring Details.
-		$plan_length    = $wpsubs_product->get_timing_per();
-		$plan_interval  = $this->convert_paypal_interval( $wpsubs_product->get_timing_option() );
-		$trial_length   = $wpsubs_product->get_trial_timing_per();
-		$trial_interval = $this->convert_paypal_interval( $wpsubs_product->get_trial_timing_option() );
-		$signup_fee     = $wpsubs_product->get_signup_fee();
-
-		// get value for total_cycles from _subscrpt_max_no_payment
-		$meta_cycles  = $wc_product->get_meta( '_subscrpt_max_no_payment' );
-		$total_cycles = $meta_cycles ? $meta_cycles : 0;
+		$free_first = (string) ( $shape['free_first'] ?? ( (int) $trial_length > 0 ? 'trial' : '' ) );
+		$currency   = get_woocommerce_currency();
+		$frequency  = [
+			'interval_unit'  => $plan_interval,
+			'interval_count' => (int) $plan_length,
+		];
+		$price_data = [
+			'fixed_price' => [
+				'value'         => self::format_paypal_amount( (float) $price, $currency ),
+				'currency_code' => $currency,
+			],
+		];
 
 		// Billing Cycles.
 		$billing_cycles = [];
 
-		// Add trial cycle in billing cycles if available.
-		if ( (int) $trial_length > 0 ) {
-			$billing_cycles[] = [
-				'tenure_type'  => 'TRIAL',
-				'sequence'     => 1,
-				'total_cycles' => $total_cycles,
-				'frequency'    => [
-					'interval_unit'  => $trial_interval,
-					'interval_count' => (int) $trial_length,
-				],
-			];
-		}
+		foreach ( self::get_cycle_layout( $free_first, ! empty( $shape['intro'] ) ) as $index => $role ) {
+			$sequence = $index + 1;
 
-		// Add regular cycle in billing cycles.
-		$billing_cycles[] = [
-			'tenure_type'    => 'REGULAR',
-			'sequence'       => count( $billing_cycles ) + 1,
-			'total_cycles'   => 0,
-			'pricing_scheme' => [
-				'fixed_price' => [
-					'value'         => number_format( (float) $price, 2, '.', '' ),
-					'currency_code' => get_woocommerce_currency(),
-				],
-			],
-			'frequency'      => [
-				'interval_unit'  => $plan_interval,
-				'interval_count' => (int) $plan_length,
-			],
-		];
+			if ( 'free' === $role ) {
+				// The trial, or one free billing period. One cycle; PayPal rejects 0.
+				$billing_cycles[] = [
+					'tenure_type'  => 'TRIAL',
+					'sequence'     => $sequence,
+					'total_cycles' => 1,
+					'frequency'    => 'trial' === $free_first ? [
+						'interval_unit'  => $trial_interval,
+						'interval_count' => (int) $trial_length,
+					] : $frequency,
+				];
+			} elseif ( 'intro' === $role ) {
+				// Discounted cycles; each subscription sets their price and count.
+				$billing_cycles[] = [
+					'tenure_type'    => 'TRIAL',
+					'sequence'       => $sequence,
+					'total_cycles'   => 1,
+					'pricing_scheme' => $price_data,
+					'frequency'      => $frequency,
+				];
+			} else {
+				$billing_cycles[] = [
+					'tenure_type'    => 'REGULAR',
+					'sequence'       => $sequence,
+					'total_cycles'   => (int) $total_cycles,
+					'pricing_scheme' => $price_data,
+					'frequency'      => $frequency,
+				];
+			}
+		}
 
 		// Payment Preferences.
 		$payment_preferences = [
@@ -1536,7 +2359,7 @@ class Paypal extends \WC_Payment_Gateway {
 			'setup_fee_failure_action'  => 'CANCEL',
 			'payment_failure_threshold' => 3,
 			'setup_fee'                 => [
-				'value'         => number_format( (float) $signup_fee, 2, '.', '' ),
+				'value'         => self::format_paypal_amount( (float) $signup_fee, get_woocommerce_currency() ),
 				'currency_code' => get_woocommerce_currency(),
 			],
 		];
@@ -1650,7 +2473,7 @@ class Paypal extends \WC_Payment_Gateway {
 			$response_data = json_decode( wp_remote_retrieve_body( $response ) );
 
 			if ( empty( $response_data->id ?? null ) ) {
-				$log_message = 'Error creating PayPal product: ' . ( $response_data->error_description ?? 'Unknown error' );
+				$log_message = 'Error creating PayPal product: ' . $this->get_paypal_error_message( $response, $response_data );
 				subscrpt_write_log( $log_message );
 				subscrpt_write_debug_log( $log_message . ' ' . wp_json_encode( $response_data ) );
 				return null;
@@ -1703,7 +2526,7 @@ class Paypal extends \WC_Payment_Gateway {
 			$response_data = json_decode( wp_remote_retrieve_body( $response ) );
 
 			if ( empty( $response_data->id ?? null ) ) {
-				$log_message = 'Error creating PayPal plan: ' . ( $response_data->error_description ?? $response_data->message ?? 'Unknown error' );
+				$log_message = 'Error creating PayPal plan: ' . $this->get_paypal_error_message( $response, $response_data );
 				subscrpt_write_log( $log_message );
 				subscrpt_write_debug_log( $log_message . ' ' . wp_json_encode( $response_data ) );
 				return null;
@@ -1731,6 +2554,16 @@ class Paypal extends \WC_Payment_Gateway {
 			'application_context' => $paypal_subscription_data['application_context'],
 		];
 
+		// Ties the PayPal subscription to its WooCommerce order, so a return can be checked against it.
+		if ( ! empty( $paypal_subscription_data['custom_id'] ) ) {
+			$body['custom_id'] = $paypal_subscription_data['custom_id'];
+		}
+
+		// Per-subscription plan override (e.g. the setup fee for a mixed order).
+		if ( ! empty( $paypal_subscription_data['plan'] ) ) {
+			$body['plan'] = $paypal_subscription_data['plan'];
+		}
+
 		try {
 			$url  = $this->api_endpoint . '/v1/billing/subscriptions';
 			$args = [
@@ -1748,7 +2581,7 @@ class Paypal extends \WC_Payment_Gateway {
 			$response_data = json_decode( wp_remote_retrieve_body( $response ) );
 
 			if ( empty( $response_data->id ?? null ) ) {
-				$log_message = 'Error creating PayPal subscription: ' . ( $response_data->error_description ?? $response_data->message ?? 'Unknown error' );
+				$log_message = 'Error creating PayPal subscription: ' . $this->get_paypal_error_message( $response, $response_data );
 				subscrpt_write_log( $log_message );
 				subscrpt_write_debug_log( $log_message . ' ' . wp_json_encode( $response_data ) );
 				return null;
@@ -1782,6 +2615,71 @@ class Paypal extends \WC_Payment_Gateway {
 			return new \WP_Error( 'no_capture_id', __( 'PayPal capture ID not found on this order.', 'subscription' ) );
 		}
 
+		// A setup fee and the first cycle are separate sales: refund across them.
+		$sales = $order->get_meta( '_wpsubs_paypal_sales' );
+		if ( is_array( $sales ) && count( $sales ) > 1 ) {
+			return $this->refund_sales( $order, $sales, null === $amount ? (float) $order->get_remaining_refund_amount() : (float) $amount, $reason );
+		}
+
+		return $this->refund_sale( $order, $capture_id, $amount, $reason );
+	}
+
+	/**
+	 * Refund an amount across the PayPal sales of one order, oldest first.
+	 *
+	 * @param WC_Order $order  The order.
+	 * @param array    $sales  Sale id => sale amount.
+	 * @param float    $amount Amount to refund.
+	 * @param string   $reason Reason for refund.
+	 * @return bool|\WP_Error True on success, WP_Error on failure.
+	 */
+	private function refund_sales( WC_Order $order, array $sales, float $amount, string $reason ) {
+		$refunded  = $order->get_meta( '_wpsubs_paypal_sales_refunded' );
+		$refunded  = is_array( $refunded ) ? $refunded : [];
+		$remaining = round( $amount, 2 );
+
+		foreach ( $sales as $sale_id => $sale_amount ) {
+			if ( $remaining <= 0 ) {
+				break;
+			}
+
+			$available = round( (float) $sale_amount - (float) ( $refunded[ $sale_id ] ?? 0 ), 2 );
+			$part      = min( $remaining, $available );
+			if ( $part <= 0 ) {
+				continue;
+			}
+
+			$result = $this->refund_sale( $order, (string) $sale_id, $part, $reason );
+			if ( is_wp_error( $result ) ) {
+				$order->update_meta_data( '_wpsubs_paypal_sales_refunded', $refunded );
+				$order->save();
+				return $result;
+			}
+
+			$refunded[ $sale_id ] = round( (float) ( $refunded[ $sale_id ] ?? 0 ) + $part, 2 );
+			$remaining            = round( $remaining - $part, 2 );
+		}
+
+		$order->update_meta_data( '_wpsubs_paypal_sales_refunded', $refunded );
+		$order->save();
+
+		if ( $remaining > 0 ) {
+			return new \WP_Error( 'paypal_refund_exceeds_sales', __( 'The refund is larger than what is left to refund on this order\'s PayPal payments.', 'subscription' ) );
+		}
+
+		return true;
+	}
+
+	/**
+	 * Refund one PayPal sale.
+	 *
+	 * @param WC_Order   $order      The order.
+	 * @param string     $capture_id PayPal sale id.
+	 * @param float|null $amount     Amount to refund, or null for the whole sale.
+	 * @param string     $reason     Reason for refund.
+	 * @return bool|\WP_Error True on success, WP_Error on failure.
+	 */
+	private function refund_sale( WC_Order $order, string $capture_id, $amount, $reason ) {
 		$access_token = $this->get_paypal_access_token();
 		if ( ! $access_token ) {
 			return new \WP_Error( 'no_access_token', __( 'Failed to get PayPal access token.', 'subscription' ) );
@@ -1793,7 +2691,7 @@ class Paypal extends \WC_Payment_Gateway {
 
 			if ( null !== $amount ) {
 				$body['amount'] = [
-					'total'    => number_format( (float) $amount, 2, '.', '' ),
+					'total'    => self::format_paypal_amount( (float) $amount, $order->get_currency() ),
 					'currency' => $order->get_currency(),
 				];
 			}

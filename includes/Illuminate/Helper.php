@@ -1,7 +1,13 @@
 <?php
+/**
+ * Subscription helper utilities.
+ *
+ * @package SpringDevs\Subscription\Illuminate
+ */
 
 namespace SpringDevs\Subscription\Illuminate;
 
+use SpringDevs\Subscription\Admin\PlanPresenter;
 use SpringDevs\Subscription\Illuminate\Gateways\Stripe\Stripe;
 use SpringDevs\Subscription\Illuminate\Subscription\Subscription;
 
@@ -60,13 +66,16 @@ class Helper {
 	 *
 	 * @param string $status Status.
 	 * @param bool   $return_all Whether to return all statuses or a single status.
+	 *
+	 * @return string|array Verbose status label, or the full status map when $return_all is true.
 	 */
-	public static function get_verbose_status( $status, $return_all = false ): string|array {
+	public static function get_verbose_status( $status, $return_all = false ) {
 		$statuses = array(
 			'pending'      => __( 'Pending', 'subscription' ),
 			'active'       => __( 'Active', 'subscription' ),
 			'on-hold'      => __( 'On Hold', 'subscription' ),
 			'expired'      => __( 'Expired', 'subscription' ),
+			'completed'    => __( 'Completed', 'subscription' ),
 			'pe_cancelled' => __( 'Pending Cancellation', 'subscription' ),
 			'cancelled'    => __( 'Cancelled', 'subscription' ),
 			'draft'        => __( 'Draft', 'subscription' ),
@@ -79,6 +88,55 @@ class Helper {
 
 		$status = strtolower( $status );
 		return isset( $statuses[ $status ] ) ? $statuses[ $status ] : '';
+	}
+
+	/**
+	 * Whether a subscription in this status still has a payment ahead.
+	 *
+	 * Cancelling or expiring keeps `_subscrpt_next_date` (the cancellation sweep
+	 * and reactivation read it), so views check the status before showing it.
+	 *
+	 * @param string $status Status.
+	 *
+	 * @return bool
+	 */
+	public static function has_next_payment( $status ) {
+		return ! in_array( $status, array( 'cancelled', 'expired' ), true );
+	}
+
+	/**
+	 * A stored free-trial length in the site's language: "30 days" reads
+	 * "30 Tage" on a German site.
+	 *
+	 * The trial is stored as an English "<count> <unit>" pair because renewal
+	 * dates are computed from it with strtotime(), so it stays English in the
+	 * database and is only translated here, for display. A value that is not
+	 * such a pair is returned as it is.
+	 *
+	 * @param string|null $trial Stored trial, e.g. "30 days", "30 day" or "1 week".
+	 *
+	 * @return string
+	 */
+	public static function trial_phrase( $trial ): string {
+		$trial = trim( (string) $trial );
+
+		if ( ! preg_match( '/^(\d+)\s*([a-z]+)$/i', $trial, $matches ) ) {
+			return $trial;
+		}
+
+		$units = array(
+			'day'   => 1,
+			'week'  => 2,
+			'month' => 3,
+			'year'  => 4,
+		);
+		$unit  = rtrim( strtolower( $matches[2] ), 's' );
+
+		if ( ! isset( $units[ $unit ] ) ) {
+			return $trial;
+		}
+
+		return PlanPresenter::interval_phrase( (int) $matches[1], $units[ $unit ], true );
 	}
 
 	/**
@@ -157,6 +215,7 @@ class Helper {
 		}
 
 		if ( isset( $args['product_id'] ) ) {
+			// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Required for this lookup.
 			$final_args['meta_query'] = array(
 				array(
 					'key'   => '_subscrpt_product_id',
@@ -244,7 +303,9 @@ class Helper {
 	 * @return boolean
 	 */
 	public static function check_trial( int $product_id ): bool {
-		return ! self::subscription_exists( $product_id, array( 'expired', 'pending', 'active', 'on-hold', 'pe_cancelled', 'cancelled' ) );
+		// Any subscription the customer has held for this product, in any state, used
+		// up its trial. The registered status is on_hold; on-hold covers older data.
+		return ! self::subscription_exists( $product_id, array( 'expired', 'pending', 'active', 'on_hold', 'on-hold', 'pe_cancelled', 'cancelled', 'completed' ) );
 	}
 
 	/**
@@ -269,6 +330,7 @@ class Helper {
 	public static function get_subscriptions_from_order( $order_id ) {
 		global $wpdb;
 		$table_name = $wpdb->prefix . 'subscrpt_order_relation';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Intentional direct query; no core API covers it and the result must be current.
 		$histories  = $wpdb->get_results(
 			$wpdb->prepare(
 				// @phpcs:ignore
@@ -288,6 +350,7 @@ class Helper {
 	public static function get_subscription_from_order_item_id( $order_item_id ) {
 		global $wpdb;
 		$table_name = $wpdb->prefix . 'subscrpt_order_relation';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Intentional direct query; no core API covers it and the result must be current.
 		return $wpdb->get_row(
 			$wpdb->prepare(
 				// @phpcs:ignore
@@ -327,7 +390,8 @@ class Helper {
 			$has_trial = isset( $item_meta['trial'] ) && strlen( $item_meta['trial'] ) > 2;
 
 			if ( $has_trial ) {
-				$trial_html       = '<br/><small> + Got ' . $trial . ' free trial!</small>';
+				/* translators: %s: trial length, e.g. "30 days". */
+				$trial_html       = '<br/><small> ' . esc_html( sprintf( __( '+ Got %s free trial!', 'subscription' ), self::trial_phrase( $trial ) ) ) . '</small>';
 				$formatted_price .= $trial_html;
 			}
 		}
@@ -370,7 +434,7 @@ class Helper {
 
 			if ( $has_trial ) {
 				// translators: %s: trial period.
-				$trial_html       = '<br/><small> ' . sprintf( __( '+ %s free trial!', 'subscription' ), $trial ) . '</small>';
+				$trial_html       = '<br/><small> ' . sprintf( __( '+ %s free trial!', 'subscription' ), self::trial_phrase( $trial ) ) . '</small>';
 				$formatted_price .= $trial_html;
 			}
 		}
@@ -391,6 +455,7 @@ class Helper {
 			'post_type'   => 'subscrpt_order',
 			'post_status' => $status,
 			'fields'      => 'ids',
+			// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Required for this lookup.
 			'meta_query'  => array(
 				array(
 					'key'   => '_subscrpt_product_id',
@@ -454,6 +519,7 @@ class Helper {
 		update_comment_meta( $comment_id, '_subscrpt_activity', $activity_type );
 		update_comment_meta( $comment_id, '_subscrpt_activity_type', 'renewal_order' );
 
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Intentional direct query; no core API covers it and the result must be current.
 		$wpdb->insert(
 			$history_table,
 			array(
@@ -496,10 +562,14 @@ class Helper {
 		// Allow modification of split payment arguments
 		$split_payment_args = apply_filters( 'subscrpt_split_payment_args', $split_payment_args, $order_item, $product );
 
+		// Own the subscription from the order's customer, not the current user.
+		$parent_order = wc_get_order( $order_item->get_order_id() );
+
 		$args            = array(
 			'post_title'  => 'Subscription',
 			'post_type'   => 'subscrpt_order',
 			'post_status' => $split_payment_args['post_status'],
+			'post_author' => $parent_order ? (int) $parent_order->get_customer_id() : get_current_user_id(),
 		);
 		$subscription_id = wp_insert_post( $args );
 		wp_update_post(
@@ -509,7 +579,8 @@ class Helper {
 			)
 		);
 		// Check if this is a split payment subscription
-		$payment_type = $product->get_meta( '_subscrpt_payment_type' ) ?: 'recurring';
+		$payment_type = $product->get_meta( '_subscrpt_payment_type' );
+		$payment_type = $payment_type ? $payment_type : 'recurring';
 		$max_payments = $product->get_meta( '_subscrpt_max_no_payment' );
 
 		$comment_content = '';
@@ -545,6 +616,7 @@ class Helper {
 
 		update_post_meta( $subscription_id, '_subscrpt_product_id', $product->get_id() );
 
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Intentional direct query; no core API covers it and the result must be current.
 		$wpdb->insert(
 			$history_table,
 			array(
@@ -562,6 +634,416 @@ class Helper {
 	}
 
 	/**
+	 * Resolve applied coupon discounts for a single cart item, split by whether they recur.
+	 *
+	 * WooCommerce computes a per-coupon, per-item discount breakdown while calculating cart
+	 * totals but never persists it — only the aggregated per-coupon and per-item sums survive.
+	 * Replaying the coupons through a fresh WC_Discounts instance recovers that breakdown,
+	 * which is what lets recurring and one-time discounts be told apart for one cart line.
+	 *
+	 * Amounts are returned in the same space WC_Discounts works in, i.e. `get_price() * qty`,
+	 * so they are tax-inclusive only when the store's prices include tax.
+	 *
+	 * @param string $cart_item_key Cart item key.
+	 *
+	 * @return array{recurring:float,non_recurring:float,total:float,recurring_limit:int}
+	 */
+	public static function get_cart_item_coupon_discounts( $cart_item_key ) {
+		$empty = array(
+			'recurring'       => 0.0,
+			'non_recurring'   => 0.0,
+			'total'           => 0.0,
+			'recurring_limit' => 0,
+		);
+
+		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+			return $empty;
+		}
+
+		$coupons = WC()->cart->get_coupons();
+		if ( empty( $coupons ) ) {
+			return $empty;
+		}
+
+		// Memoized per cart state: recurring totals are read several times per request, and
+		// replaying coupons re-runs coupon validation, which hits the database.
+		static $cache = array();
+
+		$cache_key = md5( WC()->cart->get_cart_hash() . '|' . implode( ',', array_keys( $coupons ) ) );
+
+		if ( ! isset( $cache[ $cache_key ] ) ) {
+			// Replay in cart order so stacked coupons resolve exactly as WC_Cart_Totals resolved them.
+			$discounts = new \WC_Discounts( WC()->cart );
+			foreach ( $coupons as $coupon ) {
+				$discounts->apply_coupon( $coupon );
+			}
+			$cache[ $cache_key ] = $discounts->get_discounts();
+		}
+
+		$result = $empty;
+		$limits = array();
+
+		foreach ( $cache[ $cache_key ] as $coupon_code => $item_discounts ) {
+			$amount = (float) ( $item_discounts[ $cart_item_key ] ?? 0 );
+			if ( 0 >= $amount ) {
+				continue;
+			}
+
+			$coupon = $coupons[ $coupon_code ] ?? new \WC_Coupon( $coupon_code );
+
+			/**
+			 * Filters whether a coupon's discount also applies to subscription renewals.
+			 *
+			 * The free plugin has no recurring-coupon concept, so discounts apply to the
+			 * first payment only unless an extension — the pro plugin — says otherwise.
+			 *
+			 * @param bool       $is_recurring  Whether the discount recurs. Default false.
+			 * @param \WC_Coupon $coupon        Coupon object.
+			 * @param string     $cart_item_key Cart item key the discount applies to.
+			 */
+			$is_recurring = (bool) apply_filters( 'subscrpt_coupon_is_recurring', false, $coupon, $cart_item_key );
+
+			if ( ! $is_recurring ) {
+				$result['non_recurring'] += $amount;
+				continue;
+			}
+
+			/**
+			 * Filters how many payments a recurring coupon's discount covers.
+			 *
+			 * @param int        $limit         Number of payments, including the initial one. 0 means unlimited.
+			 * @param \WC_Coupon $coupon        Coupon object.
+			 * @param string     $cart_item_key Cart item key the discount applies to.
+			 */
+			$limit = (int) apply_filters( 'subscrpt_coupon_recurring_limit', 0, $coupon, $cart_item_key );
+
+			// A limit of one covers the initial payment only, so it never reaches a renewal —
+			// whatever the coupon is flagged as, its effect here is a one-time discount.
+			if ( 1 === $limit ) {
+				$result['non_recurring'] += $amount;
+				continue;
+			}
+
+			$result['recurring'] += $amount;
+
+			if ( $limit > 0 ) {
+				$limits[] = $limit;
+			}
+		}
+
+		$result['total'] = $result['recurring'] + $result['non_recurring'];
+
+		// The earliest limit to expire is when the discounted figure stops being true.
+		$result['recurring_limit'] = empty( $limits ) ? 0 : min( $limits );
+
+		return $result;
+	}
+
+	/**
+	 * Build the discount-aware recurring price figures and markup for one cart item.
+	 *
+	 * A recurring coupon lowers what every renewal costs, so it is folded into the recurring
+	 * figures. A one-time coupon lowers only what is paid today, so the recurring figures keep
+	 * the full price and the caller discloses the first-payment amount separately.
+	 *
+	 * Discounts come back from WC_Discounts in `get_price() * qty` space, so they are converted
+	 * to the tax-inclusive display space by ratio rather than by re-deriving tax.
+	 *
+	 * @param array  $cart_item     Cart item.
+	 * @param string $cart_item_key Cart item key.
+	 * @param string $type_label    Human readable timing label, e.g. "Month".
+	 *
+	 * @return array
+	 */
+	public static function build_cart_recurring_price_data( $cart_item, $cart_item_key, $type_label ) {
+		$product  = $cart_item['data'];
+		$quantity = (int) $cart_item['quantity'];
+		$per_cost = (float) ( $cart_item['subscription']['per_cost'] ?? 0 );
+
+		$full_total = (float) wc_get_price_including_tax( $product, [ 'qty' => $quantity ] );
+		$discounts  = self::get_cart_item_coupon_discounts( $cart_item_key );
+
+		// Same basis WC_Discounts used, so the discount and the basis are directly comparable.
+		$basis           = (float) $product->get_price() * $quantity;
+		$recurring_ratio = $basis > 0 ? ( $basis - $discounts['recurring'] ) / $basis : 1.0;
+		$first_ratio     = $basis > 0 ? ( $basis - $discounts['total'] ) / $basis : 1.0;
+
+		$total       = $full_total * $recurring_ratio;
+		$timing_html = "<span class='wpsubs-subscription-timing'>&nbsp;/&nbsp;{$type_label}</span>";
+
+		$has_recurring_discount = $discounts['recurring'] > 0;
+		$full_price_html        = wc_price( $full_total ) . $timing_html;
+		$price_html             = $has_recurring_discount
+			? '<del aria-hidden="true">' . wc_price( $full_total ) . '</del> <ins>' . wc_price( $total ) . '</ins>' . $timing_html
+			: $full_price_html;
+
+		return array(
+			'price_html'             => $price_html,
+			'full_price_html'        => $full_price_html,
+			'price'                  => $per_cost * $recurring_ratio,
+			'full_price'             => $per_cost,
+			'total'                  => $total,
+			'full_total'             => $full_total,
+			'first_total'            => $full_total * $first_ratio,
+			'has_recurring_discount' => $has_recurring_discount,
+			'has_one_time_discount'  => $discounts['non_recurring'] > 0,
+			'recurring_limit'        => $discounts['recurring_limit'],
+		);
+	}
+
+	/**
+	 * Resolve the discount that still applies to a subscription's future renewals.
+	 *
+	 * Only coupons flagged as recurring survive into renewal orders, and only while their
+	 * recurring limit holds — this mirrors the skip conditions in the pro plugin's
+	 * `Coupon::maybe_add_coupon_to_renewal_order()`, so what is displayed matches what the
+	 * next renewal order will actually be charged.
+	 *
+	 * A subscription order always holds exactly one line item (enforced by
+	 * `Frontend\Cart::validate_cart_items()`), so each coupon line's whole discount belongs
+	 * to that item.
+	 *
+	 * @param int                 $subscription_id Subscription ID.
+	 * @param \WC_Order|null      $order           Source order. Resolved from the subscription when omitted.
+	 * @param \WC_Order_Item|null $order_item      Source order item. Used to rebase the discount when the
+	 *                                             recurring price has since drifted, e.g. after a switch.
+	 *
+	 * @return array{amount:float,limit:int,exhausted:bool}
+	 */
+	public static function get_subscription_recurring_discount( $subscription_id, $order = null, $order_item = null ) {
+		$result = array(
+			'amount'    => 0.0,
+			'limit'     => 0,
+			'exhausted' => false,
+		);
+
+		// Memoized per request: list views and the single view each resolve the same
+		// subscription two or three times, and a coupon'd subscription costs a query.
+		static $cache = array();
+
+		$cache_key = $subscription_id . '|' . ( $order_item ? $order_item->get_id() : 0 );
+
+		if ( isset( $cache[ $cache_key ] ) ) {
+			return $cache[ $cache_key ];
+		}
+
+		if ( ! $order ) {
+			$order_item_id = get_post_meta( $subscription_id, '_subscrpt_order_item_id', true );
+			$order         = $order_item_id ? wc_get_order( wc_get_order_id_by_order_item_id( $order_item_id ) ) : null;
+		}
+
+		if ( ! $order ) {
+			$cache[ $cache_key ] = $result;
+			return $result;
+		}
+
+		$coupon_lines = $order->get_items( 'coupon' );
+		if ( empty( $coupon_lines ) ) {
+			$cache[ $cache_key ] = $result;
+			return $result;
+		}
+
+		/*
+		 * Position the next renewal will take in this subscription's order sequence.
+		 *
+		 * Note this is deliberately one more than the current order count, and so is NOT the
+		 * same expression pro's Coupon::maybe_add_coupon_to_renewal_order() evaluates: that
+		 * runs after the new order's relation row is already inserted, so its count includes
+		 * the order being created. Both mean "is this order still within the limit".
+		 */
+		$next_order_position = count( self::get_related_orders( (int) $subscription_id ) ) + 1;
+		$limits              = array();
+
+		foreach ( $coupon_lines as $coupon_line ) {
+			$coupon = new \WC_Coupon( $coupon_line->get_code() );
+
+			/** This filter is documented in includes/Illuminate/Helper.php */
+			if ( ! apply_filters( 'subscrpt_coupon_is_recurring', false, $coupon, '' ) ) {
+				continue;
+			}
+
+			/** This filter is documented in includes/Illuminate/Helper.php */
+			$limit = (int) apply_filters( 'subscrpt_coupon_recurring_limit', 0, $coupon, '' );
+
+			if ( $limit > 0 ) {
+				$limits[] = $limit;
+
+				// The next renewal is past the limit, so it will be charged full price.
+				if ( $next_order_position > $limit ) {
+					$result['exhausted'] = true;
+					continue;
+				}
+			}
+
+			$result['amount'] += (float) $coupon_line->get_discount();
+		}
+
+		$result['limit'] = empty( $limits ) ? 0 : min( $limits );
+
+		// Rebase onto the current recurring price when it no longer matches what was discounted.
+		$discounted_subtotal = $order_item ? (float) $order_item->get_subtotal() : 0.0;
+		$recurring_subtotal  = $order_item ? (float) self::get_subscription_total( $subscription_id ) * max( 1, (int) $order_item->get_quantity() ) : 0.0;
+
+		// A price entered with tax already includes it, and the item subtotal does not. Compare like with like.
+		if ( $discounted_subtotal > 0 && wc_prices_include_tax() ) {
+			$recurring_subtotal = $recurring_subtotal / ( 1 + (float) $order_item->get_subtotal_tax() / $discounted_subtotal );
+		}
+
+		if ( $result['amount'] > 0 && $discounted_subtotal > 0 && abs( $discounted_subtotal - $recurring_subtotal ) > 0.01 ) {
+			$result['amount'] = $result['amount'] * ( $recurring_subtotal / $discounted_subtotal );
+		}
+
+		$cache[ $cache_key ] = $result;
+
+		return $result;
+	}
+
+	/**
+	 * Build the figures the My Account subscription views display.
+	 *
+	 * The recurring price in `_subscrpt_price` is always the undiscounted product price, so the
+	 * renewal figure has to be derived: full price, minus whatever discount recurs, plus tax on
+	 * the discounted amount. Tax is scaled from the order item's own tax ratio rather than
+	 * recalculated, which keeps the figures consistent with the order they came from.
+	 *
+	 * @param int                 $subscription_id Subscription ID.
+	 * @param \WC_Order_Item|null $order_item      Source order item.
+	 *
+	 * @return array{full_excl:float,discount:float,discount_tax:float,tax:float,total:float,has_discount:bool}
+	 */
+	public static function get_subscription_display_totals( $subscription_id, $order_item = null ) {
+		$quantity  = $order_item ? max( 1, (int) $order_item->get_quantity() ) : 1;
+		$full_excl = (float) self::get_subscription_total( $subscription_id ) * $quantity;
+
+		$item_subtotal = $order_item ? (float) $order_item->get_subtotal() : 0.0;
+		$item_tax      = $order_item ? (float) $order_item->get_subtotal_tax() : 0.0;
+		$tax_ratio     = $item_subtotal > 0 ? $item_tax / $item_subtotal : 0.0;
+
+		// A price entered with tax already includes it; take it out, as the renewal does.
+		if ( wc_prices_include_tax() ) {
+			$full_excl = $full_excl / ( 1 + $tax_ratio );
+		}
+
+		$order    = $order_item ? wc_get_order( $order_item->get_order_id() ) : null;
+		$discount = self::get_subscription_recurring_discount( $subscription_id, $order, $order_item );
+		$discount = min( (float) $discount['amount'], $full_excl );
+
+		$discount_tax = $discount * $tax_ratio;
+		$tax          = ( $full_excl * $tax_ratio ) - $discount_tax;
+
+		return array(
+			'full_excl'    => $full_excl,
+			'discount'     => $discount,
+			'discount_tax' => $discount_tax,
+			'tax'          => $tax,
+			'total'        => $full_excl - $discount + $tax,
+			'has_discount' => $discount > 0,
+		);
+	}
+
+	/**
+	 * Resolve the pieces every recurring-amount display needs.
+	 *
+	 * @param int                 $subscription_id Subscription ID.
+	 * @param \WC_Order_Item|null $order_item      Source order item.
+	 *
+	 * @return array|false {discounted:string,full:string,has_discount:bool}, or false when the
+	 *                     order item is missing or carries no subscription meta.
+	 */
+	protected static function get_subscription_recurring_price_parts( $subscription_id, $order_item = null ) {
+		if ( ! $order_item ) {
+			return false;
+		}
+
+		$totals     = self::get_subscription_display_totals( $subscription_id, $order_item );
+		$discounted = self::format_price_with_order_item( $totals['total'], $order_item->get_id() );
+
+		if ( ! $discounted ) {
+			return false;
+		}
+
+		// Undiscounted amount including its own tax.
+		$full  = $totals['full_excl'] + $totals['tax'] + $totals['discount_tax'];
+		$order = wc_get_order( $order_item->get_order_id() );
+
+		return array(
+			'discounted'   => $discounted,
+			'full'         => wc_price(
+				$full,
+				array(
+					'currency' => $order ? $order->get_currency() : '',
+				)
+			),
+			'has_discount' => $totals['has_discount'],
+		);
+	}
+
+	/**
+	 * Formatted recurring amount for a subscription, striking the original when a discount recurs.
+	 *
+	 * Produces the same `<del>` / `<ins>` shape the cart's recurring totals use, so a customer
+	 * sees one consistent treatment of a recurring discount from cart through to order details.
+	 * Use `get_subscription_recurring_price_text()` anywhere the output may reach a plain-text
+	 * context, such as an email that renders in both HTML and plain.
+	 *
+	 * @param int                 $subscription_id Subscription ID.
+	 * @param \WC_Order_Item|null $order_item      Source order item.
+	 * @param array               $args            Optional. 'del_style' is an inline style for the struck-through
+	 *                                             amount — email clients strip stylesheets, so email callers
+	 *                                             must pass one.
+	 *
+	 * @return string|false Formatted price, or false when the order item has no subscription meta.
+	 */
+	public static function get_subscription_recurring_price_html( $subscription_id, $order_item = null, $args = array() ) {
+		$parts = self::get_subscription_recurring_price_parts( $subscription_id, $order_item );
+
+		if ( ! $parts ) {
+			return false;
+		}
+
+		if ( ! $parts['has_discount'] ) {
+			return $parts['discounted'];
+		}
+
+		$del_style      = $args['del_style'] ?? '';
+		$del_attributes = $del_style ? ' style="' . esc_attr( $del_style ) . '"' : '';
+
+		return '<del aria-hidden="true"' . $del_attributes . '>' . $parts['full'] . '</del> <ins>' . $parts['discounted'] . '</ins>';
+	}
+
+	/**
+	 * Formatted recurring amount for a subscription, as markup-free text.
+	 *
+	 * For contexts that cannot render `<del>` — plain-text emails above all, where stripping the
+	 * tags would leave two bare amounts side by side and no way to tell which is charged.
+	 *
+	 * @param int                 $subscription_id Subscription ID.
+	 * @param \WC_Order_Item|null $order_item      Source order item.
+	 *
+	 * @return string|false Formatted price, or false when the order item has no subscription meta.
+	 */
+	public static function get_subscription_recurring_price_text( $subscription_id, $order_item = null ) {
+		$parts = self::get_subscription_recurring_price_parts( $subscription_id, $order_item );
+
+		if ( ! $parts ) {
+			return false;
+		}
+
+		$discounted = wp_strip_all_tags( $parts['discounted'] );
+
+		if ( ! $parts['has_discount'] ) {
+			return $discounted;
+		}
+
+		return sprintf(
+			// translators: 1: discounted recurring amount, 2: original amount before the discount.
+			__( '%1$s (discounted from %2$s)', 'subscription' ),
+			$discounted,
+			wp_strip_all_tags( $parts['full'] )
+		);
+	}
+
+	/**
 	 * Get recurrings items from cart items.
 	 *
 	 * @param array $cart_items Cart items.
@@ -574,23 +1056,25 @@ class Helper {
 			$product = $cart_item['data'];
 			if ( $product->is_type( 'simple' ) && isset( $cart_item['subscription'] ) ) {
 				$cart_subscription = $cart_item['subscription'];
-				$type              = ucfirst( $cart_subscription['type'] );
+				// Cadence word must respect the frequency (plan items store the raw
+				// plural interval, e.g. "months"): singular for 1, plural + count above.
+				$sub_time   = max( 1, (int) ( $cart_subscription['time'] ?? 1 ) );
+				$type       = ( 1 === $sub_time ? '' : $sub_time . ' ' ) . ucfirst( self::get_typos( $sub_time, $cart_subscription['type'] ) );
+				$price_data = self::build_cart_recurring_price_data( $cart_item, $key, $type );
 
-				// Total amount with tax
-				$quantity     = (int) $cart_item['quantity'];
-				$total_amount = wc_get_price_including_tax( $product, [ 'qty' => $quantity ] );
-				$timing_html  = "<span class='wpsubs-subscription-timing'>&nbsp;/&nbsp;{$type}</span>";
-				$price_html   = wc_price( (float) $total_amount ) . $timing_html;
-
-				$recurrs[ $key ] = array(
-					'trial_status'    => ! is_null( $cart_subscription['trial'] ),
-					'price_html'      => $price_html,
-					'start_date'      => self::start_date( $cart_subscription['trial'] ),
-					'next_date'       => self::next_date( ( $cart_subscription['time'] ?? 1 ) . ' ' . $cart_subscription['type'], $cart_subscription['trial'] ),
-					'can_user_cancel' => $cart_item['data']->get_meta( '_subscrpt_user_cancel' ),
-					'max_no_payment'  => $cart_item['data']->get_meta( '_subscrpt_max_no_payment' ),
-					'price'           => (float) $cart_subscription['per_cost'],
-					'quantity'        => (int) $cart_item['quantity'],
+				$recurrs[ $key ] = array_merge(
+					$price_data,
+					array(
+						'trial_status'    => ! is_null( $cart_subscription['trial'] ),
+						'start_date'      => self::start_date( $cart_subscription['trial'] ),
+						'next_date'       => self::next_date( ( $cart_subscription['time'] ?? 1 ) . ' ' . $cart_subscription['type'], $cart_subscription['trial'] ),
+						'can_user_cancel' => self::can_user_cancel( $cart_item['data']->get_meta( '_subscrpt_user_cancel' ) ) ? 'yes' : 'no',
+						'max_no_payment'  => self::get_cart_item_max_no_payment( $cart_item ),
+						// Exact plan total for split items (the entered price the split is
+						// divided from); null for classic split items which have no plan total.
+						'split_total'     => isset( $cart_item['subscrpt_split_total'] ) ? (float) $cart_item['subscrpt_split_total'] : null,
+						'quantity'        => (int) $cart_item['quantity'],
+					)
 				);
 			}
 		}
@@ -634,12 +1118,23 @@ class Helper {
 	 * @throws \Exception Exception.
 	 */
 	public static function create_renewal_order( $subscription_id ) {
+		// A recurring subscription whose billing length is paid is not renewed. It
+		// keeps its status: an active one expires when its last paid period ends.
+		if ( subscrpt_is_billing_length_reached( $subscription_id ) ) {
+			return false;
+		}
+
 		// Check if maximum payment limit has been reached
 		if ( subscrpt_is_max_payments_reached( $subscription_id ) ) {
+			$was_expired = 'expired' === get_post_status( $subscription_id );
+
 			// Mark subscription as expired due to limit reached
 			Action::status( 'expired', $subscription_id );
 
-			error_log( "WPS: Maximum payment limit reached for subscription #{$subscription_id}. No renewal order created." );
+			// Expiring it runs AutoRenewal::after_subscription_expired(), which records this. An already expired subscription does not.
+			if ( $was_expired ) {
+				self::record_renewal_failure( $subscription_id, __( 'The subscription reached its maximum number of payments, so it was not renewed.', 'subscription' ) );
+			}
 			return false;
 		}
 
@@ -648,10 +1143,10 @@ class Helper {
 		$old_order     = self::check_order_for_renewal( $order_id );
 
 		if ( ! $old_order ) {
-			// The stored item may belong to a trashed or non-completed order (e.g. a renewal that was deleted). Walk the relation table newest-first to find the last completed order we can use as the renewal source.
+			// The stored item may belong to a trashed or unpaid order (e.g. a renewal that was deleted). Walk the relation table newest-first to find the last paid order we can use as the renewal source.
 			foreach ( self::get_related_orders( $subscription_id ) as $row ) {
 				$candidate = wc_get_order( (int) ( $row->order_id ?? 0 ) );
-				if ( $candidate && 'completed' === $candidate->get_status() ) {
+				if ( $candidate && $candidate->is_paid() ) {
 					$old_order     = $candidate;
 					$order_item_id = (int) ( $row->order_item_id ?? 0 );
 					break;
@@ -660,11 +1155,30 @@ class Helper {
 		}
 
 		if ( ! $old_order ) {
-			subscrpt_write_log( "Old order not found for renewal. Skipping creating renewal order. [ Subscription ID: {$subscription_id} ]" );
+			// A deleted order takes its items with it, so fall back to the order ID the subscription stores.
+			$stored_order_id = $order_id ? (int) $order_id : (int) get_post_meta( $subscription_id, '_subscrpt_order_id', true );
+			$stored_order    = wc_get_order( $stored_order_id );
+			if ( $stored_order && $stored_order->has_status( 'trash' ) ) {
+				/* translators: %d: order ID. */
+				$reason = sprintf( __( 'Its order #%d is in the trash, and no other paid order is linked to it.', 'subscription' ), $stored_order_id );
+			} elseif ( $stored_order ) {
+				/* translators: 1: order ID, 2: order status. */
+				$reason = sprintf( __( 'Its order #%1$d is %2$s, not paid, and no other paid order is linked to it.', 'subscription' ), $stored_order_id, wc_get_order_status_name( $stored_order->get_status() ) );
+			} else {
+				/* translators: %d: order ID. */
+				$reason = sprintf( __( 'Its order #%d no longer exists, and no other paid order is linked to it.', 'subscription' ), $stored_order_id );
+			}
+			self::record_renewal_failure( $subscription_id, $reason, $stored_order_id );
 			return false;
 		}
 
-		$order_item         = $old_order->get_item( $order_item_id );
+		$order_item = $old_order->get_item( $order_item_id );
+		if ( ! $order_item instanceof \WC_Order_Item_Product ) {
+			/* translators: 1: order item ID, 2: order ID. */
+			self::record_renewal_failure( $subscription_id, sprintf( __( 'Item #%1$d is no longer on order #%2$d.', 'subscription' ), $order_item_id, $old_order->get_id() ), $old_order->get_id() );
+			return false;
+		}
+
 		$subscription_price = (float) get_post_meta( $subscription_id, '_subscrpt_price', true );
 		$qty                = $order_item->get_quantity();
 
@@ -685,9 +1199,9 @@ class Helper {
 		);
 
 		// creating new order.
-		$new_order_data = self::create_new_order_for_renewal( $old_order, $order_item, $product_args );
+		$new_order_data = self::create_new_order_for_renewal( $old_order, $order_item, $product_args, (int) $subscription_id );
 		if ( ! $new_order_data ) {
-			subscrpt_write_log( "Failed to create renewal order. [ Subscription ID: {$subscription_id} ]" );
+			// create_new_order_for_renewal() has already recorded why.
 			return false;
 		}
 		$new_order         = $new_order_data['order'];
@@ -697,24 +1211,36 @@ class Helper {
 		update_post_meta( $subscription_id, '_subscrpt_order_id', $new_order->get_id() );
 		update_post_meta( $subscription_id, '_subscrpt_order_item_id', $new_order_item_id );
 
-		self::clone_order_metadata( $new_order, $old_order );
+		// The order is already linked to the subscription here, so a failure keeps it for the admin to see rather than deleting it.
+		$renewal_order_id = $new_order->get_id();
+		try {
+			self::clone_order_metadata( $new_order, $old_order );
 
-		// Allow modification of the renewal order before saving.
-		$new_order = apply_filters( 'subscrpt_before_saving_renewal_order', $new_order, $old_order, $subscription_id );
+			// Allow modification of the renewal order before saving.
+			$new_order = apply_filters( 'subscrpt_before_saving_renewal_order', $new_order, $old_order, $subscription_id );
 
-		// Save the new order.
-		$new_order->calculate_totals();
-		$new_order->save();
-
-		if ( ! is_admin() && function_exists( 'wc_add_notice' ) && WC()->session ) {
-			$message = 'Renewal Order(#' . $new_order->get_id() . ') Created.';
-			if ( $new_order->has_status( 'pending' ) ) {
-				$message .= 'Please <a href="' . $new_order->get_checkout_payment_url() . '">Pay now</a>';
-			}
-			wc_add_notice( $message, 'success' );
+			// Save the new order.
+			$new_order->calculate_totals();
+			$new_order->save();
+		} catch ( \Throwable $e ) {
+			/* translators: 1: renewal order ID, 2: error message. */
+			self::record_renewal_failure( $subscription_id, sprintf( __( 'Renewal order #%1$d was created but could not be completed: %2$s', 'subscription' ), $renewal_order_id, $e->getMessage() ), $old_order->get_id() );
+			return false;
 		}
 
 		do_action( 'subscrpt_after_create_renew_order', $new_order, $old_order, $subscription_id, false );
+
+		// After the listeners, which may already have charged the saved payment method.
+		if ( ! is_admin() && function_exists( 'wc_add_notice' ) && WC()->session ) {
+			$paid_order = wc_get_order( $new_order->get_id() );
+			/* translators: %d: renewal order ID. */
+			$message = sprintf( __( 'Renewal order #%d created.', 'subscription' ), $new_order->get_id() );
+			if ( $paid_order && $paid_order->has_status( 'pending' ) ) {
+				/* translators: %s: URL of the order payment page. */
+				$message .= ' ' . sprintf( __( 'Please <a href="%s">pay now</a>.', 'subscription' ), esc_url( $paid_order->get_checkout_payment_url() ) );
+			}
+			wc_add_notice( $message, 'success' );
+		}
 
 		return $new_order;
 	}
@@ -794,6 +1320,21 @@ class Helper {
 	}
 
 	/**
+	 * Installment count of a cart item. Plan items take it from the cart item,
+	 * where 0 means recurring; classic items read the product meta.
+	 *
+	 * @param array $cart_item Cart item.
+	 * @return int|string
+	 */
+	public static function get_cart_item_max_no_payment( $cart_item ) {
+		if ( ! empty( $cart_item['subscrpt_plan_id'] ) ) {
+			return (int) ( $cart_item['subscrpt_max_no_payment'] ?? 0 );
+		}
+
+		return $cart_item['data']->get_meta( '_subscrpt_max_no_payment' );
+	}
+
+	/**
 	 * Get product trial length.
 	 *
 	 * @param int $product_id Product ID.
@@ -842,10 +1383,16 @@ class Helper {
 	 *
 	 * @param int    $subscription_id Subscription ID.
 	 * @param string $new_date New Date string.
-	 * @return void
+	 * @return bool False when the date cannot be parsed; nothing is stored then.
 	 */
 	public static function update_subscription_next_payment_date( $subscription_id, $new_date ) {
-		update_post_meta( $subscription_id, '_subscrpt_next_date', strtotime( $new_date ) );
+		$timestamp = strtotime( $new_date );
+		if ( false === $timestamp ) {
+			return false;
+		}
+
+		update_post_meta( $subscription_id, '_subscrpt_next_date', $timestamp );
+		return true;
 	}
 
 	/**
@@ -905,7 +1452,8 @@ class Helper {
 	 */
 	public static function clone_stripe_metadata_for_renewal( $subscription_id, $old_order, $new_order ) {
 		$is_auto_renew = get_post_meta( $subscription_id, '_subscrpt_auto_renew', true );
-		if ( empty( $is_auto_renew ) && subscrpt_is_auto_renew_enabled() ) {
+		// Fill in only a value never set: a saved 0 means the customer turned auto renewal off.
+		if ( '' === $is_auto_renew && subscrpt_is_auto_renew_enabled() ) {
 			$is_auto_renew = true;
 			update_post_meta( $subscription_id, '_subscrpt_auto_renew', true );
 		}
@@ -916,13 +1464,14 @@ class Helper {
 		$is_global_auto_renew = get_option( 'wp_subscription_stripe_auto_renew', '1' );
 		$is_global_auto_renew = in_array( $is_global_auto_renew, array( 1, '1' ), true );
 
-		$stripe_supported_methods = Stripe::WPSUBS_SUPPORTED_METHODS;
-		$old_method               = $old_order->get_payment_method();
-		$is_stripe_pm             = ! empty( $old_method ) && in_array( $old_method, $stripe_supported_methods, true );
+		// `Stripe` extends WooCommerce Stripe's gateway: reading its constant
+		// without that plugin is a fatal, and without it there is nothing to clone for.
+		if ( ! class_exists( 'WC_Stripe_Payment_Gateway' ) ) {
+			return;
+		}
 
-		$has_stripe_meta = ! empty( $old_order->get_meta( '_stripe_customer_id' ) ) || ! empty( $old_order->get_meta( '_stripe_source_id' ) );
-
-		$stripe_enabled = ( ( $is_stripe_pm || $has_stripe_meta ) && $is_auto_renew && $is_global_auto_renew && subscrpt_is_auto_renew_enabled() );
+		// Stripe ids alone do not make an order Stripe's: WooPayments stores them too.
+		$stripe_enabled = ( Stripe::is_stripe_order( $old_order ) && $is_auto_renew && $is_global_auto_renew && subscrpt_is_auto_renew_enabled() );
 
 		if ( $stripe_enabled ) {
 			$new_order->update_meta_data( '_stripe_customer_id', $old_order->get_meta( '_stripe_customer_id' ) );
@@ -950,6 +1499,7 @@ class Helper {
 	public static function create_renewal_history( $subscription_id, $new_order_id, $new_order_item_id ) {
 		global $wpdb;
 		$history_table = $wpdb->prefix . 'subscrpt_order_relation';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Intentional direct query; no core API covers it and the result must be current.
 		$wpdb->insert(
 			$history_table,
 			array(
@@ -963,13 +1513,67 @@ class Helper {
 		$comment_id = wp_insert_comment(
 			array(
 				'comment_author'  => 'Subscription for WooCommerce',
-				'comment_content' => sprintf( 'Subscription Renewal order successfully created.	order is %s', $new_order_id ),
+				'comment_content' => sprintf( 'Subscription Renewal order successfully created. Order #%s', $new_order_id ),
 				'comment_post_ID' => $subscription_id,
 				'comment_type'    => 'order_note',
 			)
 		);
 		update_comment_meta( $comment_id, '_subscrpt_activity', 'Renewal Order' );
 		update_comment_meta( $comment_id, '_subscrpt_activity_type', 'renewal_order' );
+	}
+
+	/**
+	 * Record why a renewal failed.
+	 *
+	 * Renewals mostly run under cron, where nobody sees a notice. This writes the
+	 * cause to the subscription's activity history and to the `wp_subscription`
+	 * WooCommerce log at error level, so a subscription that did not renew says why.
+	 *
+	 * @param int    $subscription_id Subscription ID. 0 writes the log entry only.
+	 * @param string $reason          Why the renewal failed, as a full sentence.
+	 * @param int    $source_order_id Order the renewal was being created from, if known.
+	 *
+	 * @return void
+	 */
+	public static function record_renewal_failure( $subscription_id, string $reason, int $source_order_id = 0 ) {
+		$subscription_id = (int) $subscription_id;
+
+		/* translators: %s: why the renewal order was not created. */
+		$message = sprintf( __( 'Renewal failed. %s', 'subscription' ), $reason );
+
+		wc_get_logger()->error(
+			sprintf( '%s [ Subscription ID: %d, Source order ID: %d ]', $message, $subscription_id, $source_order_id ),
+			array( 'source' => 'wp_subscription' )
+		);
+
+		if ( ! $subscription_id ) {
+			return;
+		}
+
+		$comment_id = wp_insert_comment(
+			array(
+				'comment_author'  => 'Subscription for WooCommerce',
+				'comment_content' => $message,
+				'comment_post_ID' => $subscription_id,
+				'comment_type'    => 'order_note',
+			)
+		);
+		update_comment_meta( $comment_id, '_subscrpt_activity', 'Renewal Failed' );
+		update_comment_meta( $comment_id, '_subscrpt_activity_type', 'renewal_failed' );
+	}
+
+	/**
+	 * Whether a stored `_subscrpt_user_cancel` value lets the customer cancel.
+	 *
+	 * Only an explicit "no" forbids it. An empty value means the option was never
+	 * saved - plan-connected products never store it - and the product form shows
+	 * "Yes" for that case, so the answer here has to be yes too.
+	 *
+	 * @param mixed $value Stored meta value.
+	 * @return bool
+	 */
+	public static function can_user_cancel( $value ): bool {
+		return 'no' !== $value;
 	}
 
 	/**
@@ -1003,7 +1607,7 @@ class Helper {
 		$order_id      = get_post_meta( $subscription_id, '_subscrpt_order_id', true );
 		$order_item_id = get_post_meta( $subscription_id, '_subscrpt_order_item_id', true );
 
-		$can_user_cancel = in_array( get_post_meta( $subscription_id, '_subscrpt_user_cancel', true ), array( 1, '1', 'true', 'yes' ), true );
+		$can_user_cancel = self::can_user_cancel( get_post_meta( $subscription_id, '_subscrpt_user_cancel', true ) );
 
 		$start_datetime = (int) get_post_meta( $subscription_id, '_subscrpt_start_date', true );
 		$start_date     = ! empty( $start_datetime ) ? gmdate( DATE_RFC2822, $start_datetime ) : null;
@@ -1023,8 +1627,9 @@ class Helper {
 		$trial_timing_option = get_post_meta( $subscription_id, '_subscrpt_trial_timing_option', true );
 		$trial_timing_option = empty( $trial_timing_option ) ? get_post_meta( $chk_product_id, '_subscrpt_trial_timing_option', true ) : $trial_timing_option;
 
-		$is_auto_renew = in_array( get_post_meta( $subscription_id, '_subscrpt_auto_renew', true ), array( 1, '1', 'true', 'yes' ), true );
-		$is_auto_renew = ! empty( $is_auto_renew ) ? $is_auto_renew : subscrpt_is_auto_renew_enabled();
+		// A saved 0 is the customer's choice; only a subscription that never set it follows the store setting.
+		$auto_renew_meta = get_post_meta( $subscription_id, '_subscrpt_auto_renew', true );
+		$is_auto_renew   = '' === $auto_renew_meta ? subscrpt_is_auto_renew_enabled() : in_array( $auto_renew_meta, array( 1, '1', 'true', 'yes' ), true );
 
 		$default_grace_period = (int) get_option( 'subscrpt_default_payment_grace_period', '7' );
 		$default_grace_period = subscrpt_pro_activated() ? $default_grace_period : 0;
@@ -1064,7 +1669,8 @@ class Helper {
 		}
 
 		if (
-			! in_array( strtolower( $status ), array( 'cancelled', 'pending' ), true )
+			! in_array( strtolower( $status ), array( 'cancelled', 'pending', 'completed' ), true )
+			&& ! empty( $next_date )
 			&& $next_datetime - time() <= 0
 			&& (int) $default_grace_period > 0
 		) {
@@ -1130,38 +1736,73 @@ class Helper {
 	 * @param \WC_Order              $old_order Old Order Object.
 	 * @param \WC_Order_Item_Product $order_item Old Order Item Object.
 	 * @param array                  $product_args Product args for add product.
+	 * @param int                    $subscription_id Subscription the order renews, so a failure is recorded on it.
 	 *
 	 * @return array|false
 	 */
-	public static function create_new_order_for_renewal( \WC_Order $old_order, \WC_Order_Item_Product $order_item, array $product_args ) {
+	public static function create_new_order_for_renewal( \WC_Order $old_order, \WC_Order_Item_Product $order_item, array $product_args, int $subscription_id = 0 ) {
 		$product      = $order_item->get_product();
 		$user_id      = $old_order->get_user_id();
-		$new_order    = wc_create_order(
-			array(
-				'customer_id' => $user_id,
-				'status'      => 'pending',
-			)
-		);
+		$old_order_id = $old_order->get_id();
 		$product_meta = apply_filters( 'subscrpt_renewal_item_meta', wc_get_order_item_meta( $order_item->get_id(), '_subscrpt_meta', true ), $product, $order_item );
 		$product_args = apply_filters( 'subscrpt_renewal_product_args', $product_args, $product, $order_item );
+
+		// Both checks run before the order exists, so a rejected renewal leaves no empty pending order behind.
 		if ( ! $product_args ) {
+			$reason = $product
+				? __( 'The renewal price could not be set. The product\'s default renewal variation may have been deleted.', 'subscription' )
+				: __( 'The subscribed product no longer exists.', 'subscription' );
+			self::record_renewal_failure( $subscription_id, $reason, $old_order_id );
 			return false;
 		}
 
-		$new_order_item_id = $new_order->add_product(
-			$product,
-			$order_item->get_quantity(),
-			$product_args
-		);
-		wc_update_order_item_meta(
-			$new_order_item_id,
-			'_subscrpt_meta',
-			array(
-				'time'  => $product_meta['time'],
-				'type'  => $product_meta['type'],
-				'trial' => null,
-			)
-		);
+		if ( ! is_array( $product_meta ) ) {
+			/* translators: 1: order item ID, 2: order ID. */
+			self::record_renewal_failure( $subscription_id, sprintf( __( 'Item #%1$d on order #%2$d has no billing interval saved.', 'subscription' ), $order_item->get_id(), $old_order_id ), $old_order_id );
+			return false;
+		}
+
+		$new_order = null;
+		try {
+			$new_order = wc_create_order(
+				array(
+					'customer_id' => $user_id,
+					'status'      => 'pending',
+				)
+			);
+			if ( is_wp_error( $new_order ) ) {
+				/* translators: %s: WooCommerce error message. */
+				self::record_renewal_failure( $subscription_id, sprintf( __( 'WooCommerce could not create the order: %s', 'subscription' ), $new_order->get_error_message() ), $old_order_id );
+				return false;
+			}
+			// WC_Order::save() logs its own exceptions and returns without an ID, so an unsaved order is a failure too.
+			if ( ! $new_order->get_id() ) {
+				self::record_renewal_failure( $subscription_id, __( 'WooCommerce could not save the new order. The WooCommerce log has the error.', 'subscription' ), $old_order_id );
+				return false;
+			}
+
+			$new_order_item_id = $new_order->add_product(
+				$product,
+				$order_item->get_quantity(),
+				$product_args
+			);
+			wc_update_order_item_meta(
+				$new_order_item_id,
+				'_subscrpt_meta',
+				array(
+					'time'  => $product_meta['time'] ?? null,
+					'type'  => $product_meta['type'] ?? null,
+					'trial' => null,
+				)
+			);
+		} catch ( \Throwable $e ) {
+			if ( $new_order instanceof \WC_Order ) {
+				$new_order->delete( true );
+			}
+			/* translators: %s: error message. */
+			self::record_renewal_failure( $subscription_id, sprintf( __( 'An error stopped the order being created: %s', 'subscription' ), $e->getMessage() ), $old_order_id );
+			return false;
+		}
 
 		// Add debug log.
 		subscrpt_write_debug_log( "Renewal order #{$new_order->get_id()} created for old order #{$old_order->get_id()}" );
@@ -1173,7 +1814,10 @@ class Helper {
 	}
 
 	/**
-	 * Check if old order is completed or deleted!
+	 * The order a renewal is made from, if it is paid.
+	 *
+	 * Paid as WooCommerce defines it (wc_get_is_paid_statuses(): processing and completed by default), not only
+	 * completed: a store that ships goods, or never completes orders, leaves paid orders processing.
 	 *
 	 * @param mixed $old_order_id Old Order Id.
 	 *
@@ -1181,9 +1825,9 @@ class Helper {
 	 */
 	public static function check_order_for_renewal( $old_order_id ) {
 		$old_order = wc_get_order( $old_order_id );
-		if ( ! $old_order || 'completed' !== $old_order->get_status() ) {
+		if ( ! $old_order || ! $old_order->is_paid() ) {
 			if ( ! is_admin() && function_exists( 'wc_add_notice' ) && WC()->session ) {
-				return wc_add_notice( __( 'Subscription renewal isn\'t possible due to previous order not completed or deletion.', 'subscription' ), 'error' );
+				return wc_add_notice( __( 'Subscription renewal isn\'t possible because the previous order is not paid or was deleted.', 'subscription' ), 'error' );
 			}
 			return false;
 		}

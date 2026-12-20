@@ -1,4 +1,9 @@
 <?php
+/**
+ * Links WooCommerce orders to subscriptions: dates, status sync and admin order items.
+ *
+ * @package SpringDevs\Subscription
+ */
 
 namespace SpringDevs\Subscription\Illuminate;
 
@@ -18,7 +23,7 @@ class Order {
 		add_action( 'woocommerce_before_order_itemmeta', array( $this, 'add_order_item_data' ), 10, 3 );
 		add_action( 'woocommerce_order_status_changed', array( $this, 'order_status_changed' ) );
 		add_action( 'woocommerce_before_delete_order', array( $this, 'delete_the_subscription' ) );
-		add_action( 'subscrpt_subscription_activated', array( $this, 'generate_dates_for_subscription' ) );
+		add_action( 'subscrpt_subscription_activated', array( $this, 'generate_dates_for_subscription' ), 10, 2 );
 
 		add_action( 'subscrpt_queue_trial_order_autocomplete', array( $this, 'auto_complete_subscription_trial_order' ) );
 	}
@@ -26,11 +31,17 @@ class Order {
 	/**
 	 * Generate start, next and trial dates.
 	 *
-	 * @param int $subscription_id Subscription Id.
+	 * @param int    $subscription_id Subscription Id.
+	 * @param string $old_status      Status before the activation, when known.
 	 *
 	 * @return void
 	 */
-	public function generate_dates_for_subscription( $subscription_id ) {
+	public function generate_dates_for_subscription( $subscription_id, $old_status = '' ) {
+		// A pending cancellation never stopped, so resuming it keeps the dates it has.
+		if ( 'pe_cancelled' === $old_status ) {
+			return;
+		}
+
 		$order_item_id        = get_post_meta( $subscription_id, '_subscrpt_order_item_id', true );
 		$subscription_history = Helper::get_subscription_from_order_item_id( $order_item_id );
 
@@ -40,6 +51,14 @@ class Order {
 		$recurr_timing   = ( $order_item_meta['time'] ?? 1 ) . ' ' . $type;
 
 		if ( 'new' === $subscription_history->type ) {
+			// A subscription activated again (resumed, put back from on-hold, or a
+			// later status of the same order) keeps the period already dated.
+			$dated_start = (int) get_post_meta( $subscription_id, '_subscrpt_start_date', true );
+			$dated_next  = (int) get_post_meta( $subscription_id, '_subscrpt_next_date', true );
+			if ( $dated_start > 0 && $dated_next > time() ) {
+				return;
+			}
+
 			$start_date = time();
 			$next_date  = sdevs_wp_strtotime( $recurr_timing, $start_date );
 
@@ -72,7 +91,7 @@ class Order {
 				delete_post_meta( $subscription_id, '_subscrpt_trial_ended' );
 			}
 
-			$next_date = sdevs_wp_strtotime( $recurr_timing, time() );
+			$next_date = $this->get_anchored_next_date( $subscription_id, $recurr_timing, (int) $subscription_history->order_id );
 
 		} elseif ( 'early-renew' === $subscription_history->type ) {
 			if ( $trial ) {
@@ -82,13 +101,101 @@ class Order {
 				delete_post_meta( $subscription_id, '_subscrpt_trial_ended' );
 			}
 
-			$next_date = sdevs_wp_strtotime( $recurr_timing, time() );
+			// Extend from the current due date so the days already paid for are kept.
+			$next_date = $this->get_anchored_next_date( $subscription_id, $recurr_timing, (int) $subscription_history->order_id );
 		}
 
-		// Allow filtering of next due date logic
-		$next_date = apply_filters( 'subscrpt_split_payment_next_due_date', $next_date, $subscription_id, $recurr_timing, $subscription_history->type );
+		// Split payment: no next date after the final installment. A recurring
+		// subscription at its billing length keeps it: the end of its last paid
+		// period, when the cron expires it.
+		if (
+			in_array( $subscription_history->type, array( 'renew', 'early-renew' ), true )
+			&& function_exists( 'subscrpt_is_max_payments_reached' )
+			&& 'split_payment' === subscrpt_get_payment_type( $subscription_id )
+			&& subscrpt_is_max_payments_reached( $subscription_id )
+		) {
+			return;
+		}
+
+		/**
+		 * Filter the subscription next payment date before it is saved.
+		 *
+		 * General-purpose hook (not scoped to split payment) for adjusting the
+		 * computed next renewal date. Note `$next_date` may be null for history
+		 * types other than 'new'/'renew'/'early-renew' (e.g. switch orders).
+		 *
+		 * The deprecated `subscrpt_split_payment_next_due_date` filter is bridged
+		 * onto this hook in LegacyCompat.php for backward compatibility.
+		 *
+		 * @param int|null $next_date       Computed next payment timestamp, or null.
+		 * @param int      $subscription_id Subscription ID.
+		 * @param string   $recurr_timing   Recurring timing string (e.g. "1 month").
+		 * @param string   $type            Subscription history type.
+		 */
+		$next_date = apply_filters( 'subscrpt_subscription_next_date', $next_date, $subscription_id, $recurr_timing, $subscription_history->type );
 
 		update_post_meta( $subscription_id, '_subscrpt_next_date', $next_date );
+	}
+
+	/**
+	 * Calculate a renewal's next payment date, anchored to the previous due date.
+	 *
+	 * Computing from time() instead makes every cycle inherit however late the
+	 * renewal was actually processed — with an hourly cron a due date of 02:00:05
+	 * is missed by the 02:00:03 run and lands at 03:00, and that hour is carried
+	 * into every following cycle until a whole billing period is skipped. Anchoring
+	 * to the stored due date keeps the billing time-of-day stable instead.
+	 *
+	 * When payment arrives more than one period late (manual renewal, cron outage),
+	 * the anchor is stepped forward period by period so the returned date is always
+	 * in the future — otherwise the subscription would be due again immediately.
+	 *
+	 * Because this runs on every activating status transition of the same renewal
+	 * order (pending → processing → completed), the order that last moved the date
+	 * is recorded so repeat transitions do not advance the cycle again.
+	 *
+	 * @param int    $subscription_id Subscription ID.
+	 * @param string $recurr_timing   Recurring timing string (e.g. "1 month").
+	 * @param int    $renewal_order_id Renewal order driving this activation.
+	 *
+	 * @return int Next payment timestamp.
+	 */
+	private function get_anchored_next_date( $subscription_id, $recurr_timing, $renewal_order_id = 0 ) {
+		$now    = time();
+		$anchor = (int) get_post_meta( $subscription_id, '_subscrpt_next_date', true );
+
+		if ( $anchor <= 0 ) {
+			return sdevs_wp_strtotime( $recurr_timing, $now );
+		}
+
+		// This renewal order already advanced the date; keep it where it is.
+		$dated_by = (int) get_post_meta( $subscription_id, '_subscrpt_next_date_set_by_order', true );
+		if ( $renewal_order_id && $renewal_order_id === $dated_by ) {
+			return $anchor;
+		}
+
+		if ( $renewal_order_id ) {
+			update_post_meta( $subscription_id, '_subscrpt_next_date_set_by_order', $renewal_order_id );
+		}
+
+		$next_date = sdevs_wp_strtotime( $recurr_timing, $anchor );
+
+		// Step forward until the date is in the future. Bail out if the timing string does not advance.
+		$guard = 0;
+		while ( $next_date <= $now && $guard < 1000 ) {
+			$stepped = sdevs_wp_strtotime( $recurr_timing, $next_date );
+			if ( $stepped <= $next_date ) {
+				break;
+			}
+			$next_date = $stepped;
+			++$guard;
+		}
+
+		if ( $next_date <= $now ) {
+			return sdevs_wp_strtotime( $recurr_timing, $now );
+		}
+
+		return $next_date;
 	}
 
 	/**
@@ -116,7 +223,6 @@ class Order {
 		}
 
 		$subtotal        = '-';
-		$item_id         = $item->get_id();
 		$subscription_id = Helper::get_subscription_from_order_item_id( $item->get_id() );
 
 		if ( ! $subscription_id ) {
@@ -125,8 +231,8 @@ class Order {
 		}
 		$subscription_id = $subscription_id->subscription_id;
 
-		$price    = get_post_meta( $subscription_id, '_subscrpt_price', true );
-		$subtotal = Helper::format_price_with_order_item( $price, $item_id );
+		// Strikes the original amount when a discount carries into renewals.
+		$subtotal = Helper::get_subscription_recurring_price_html( $subscription_id, $item );
 		?>
 		<td class="item_recurring" width="15%">
 			<div class="view">
@@ -136,6 +242,13 @@ class Order {
 		<?php
 	}
 
+	/**
+	 * Show the free trial note under a subscription item on the admin order screen.
+	 *
+	 * @param int                    $item_id Order item ID.
+	 * @param \WC_Order_Item         $item    Order item.
+	 * @param \WC_Product|null|false $product Product of the item.
+	 */
 	public function add_order_item_data( $item_id, $item, $product ) {
 		if ( ! $product ) {
 			return;
@@ -151,7 +264,8 @@ class Order {
 		$has_trial = isset( $item_meta['trial'] ) && strlen( $item_meta['trial'] ) > 2;
 
 		if ( $has_trial ) {
-			echo '<br/><small> + Got ' . esc_html( $trial ) . ' free trial!</small>';
+			/* translators: %s: trial length, e.g. "30 days". */
+			echo '<br/><small> ' . esc_html( sprintf( __( '+ Got %s free trial!', 'subscription' ), Helper::trial_phrase( $trial ) ) ) . '</small>';
 		}
 	}
 
@@ -180,6 +294,7 @@ class Order {
 				$post_status = 'active';
 				break;
 		}
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Public hook name kept for backward compatibility; renaming it would break existing listeners.
 		$post_status = apply_filters( 'subscript_order_status_to_post_status', $post_status, $order );
 
 		global $wpdb;
@@ -190,10 +305,36 @@ class Order {
 		foreach ( $histories as $history ) {
 			if ( 'new' === $history->type || 'renew' === $history->type ) {
 				$subscription_id = $history->subscription_id;
+
+				// Renewals ignore the intermediate `processing` state for renewal orders.
+				if ( 'renew' === $history->type && 'processing' === $order->get_status() ) {
+					continue;
+				}
+
+				// Capture the status before the max-payments check below may flip it.
+				$current_status = get_post_status( $subscription_id );
+
+				// Split payment: complete instead of re-activate after the final installment.
+				// A recurring subscription at its billing length stays active until it expires.
+				$target_status = $post_status;
+				if (
+					'active' === $target_status
+					&& function_exists( 'subscrpt_is_max_payments_reached' )
+					&& 'split_payment' === subscrpt_get_payment_type( $subscription_id )
+					&& subscrpt_is_max_payments_reached( $subscription_id )
+				) {
+					$target_status = 'completed';
+				}
+
+				// Skip no-op transitions so the note and side effects don't duplicate.
+				if ( $current_status === $target_status ) {
+					continue;
+				}
+
 				wp_update_post(
 					array(
 						'ID'          => $subscription_id,
-						'post_status' => $post_status,
+						'post_status' => $target_status,
 					)
 				);
 
@@ -210,7 +351,7 @@ class Order {
 				// Add enhanced split payment activity logging
 				$this->add_split_payment_activity_note( $history->subscription_id, $history->type, $post_status, $order );
 
-				Action::write_comment( $post_status, $history->subscription_id );
+				Action::write_comment( $target_status, $history->subscription_id );
 			} else {
 				do_action( 'subscrpt_order_status_changed', $order, $history );
 			}
@@ -323,92 +464,6 @@ class Order {
 				$subscription_id
 			);
 			$order->add_order_note( $order_note );
-		}
-
-		// Add payment milestone notes for significant progress
-		$this->add_payment_milestone_notes( $subscription_id, $payments_made, $max_payments );
-	}
-
-	/**
-	 * Add payment milestone notes for significant progress (25%, 50%, 75%, 100%).
-	 *
-	 * @param int $subscription_id Subscription ID.
-	 * @param int $payments_made   Number of payments made.
-	 * @param int $max_payments    Maximum number of payments.
-	 */
-	private function add_payment_milestone_notes( $subscription_id, $payments_made, $max_payments ) {
-		if ( ! $max_payments || $max_payments <= 0 ) {
-			return;
-		}
-
-		$percentage    = round( ( $payments_made / $max_payments ) * 100 );
-		$milestone_key = '_subscrpt_milestone_' . $percentage . '_logged';
-
-		// Check if this milestone has already been logged
-		if ( get_post_meta( $subscription_id, $milestone_key, true ) ) {
-			return;
-		}
-
-		$milestone_note = '';
-		$activity_type  = '';
-
-		switch ( $percentage ) {
-			case 25:
-				$milestone_note = sprintf(
-					/* translators: %1$d: payments made, %2$d: total payments */
-					__( 'Payment milestone reached: %1$d of %2$d payments completed (25%%).', 'subscription' ),
-					$payments_made,
-					$max_payments
-				);
-				$activity_type = __( 'Payment Milestone - 25%', 'subscription' );
-				break;
-
-			case 50:
-				$milestone_note = sprintf(
-					/* translators: %1$d: payments made, %2$d: total payments */
-					__( 'Payment milestone reached: %1$d of %2$d payments completed (50%%). Halfway there!', 'subscription' ),
-					$payments_made,
-					$max_payments
-				);
-				$activity_type = __( 'Payment Milestone - 50%', 'subscription' );
-				break;
-
-			case 75:
-				$milestone_note = sprintf(
-					/* translators: %1$d: payments made, %2$d: total payments */
-					__( 'Payment milestone reached: %1$d of %2$d payments completed (75%%). Almost complete!', 'subscription' ),
-					$payments_made,
-					$max_payments
-				);
-				$activity_type = __( 'Payment Milestone - 75%', 'subscription' );
-				break;
-
-			case 100:
-				$milestone_note = sprintf(
-					/* translators: %1$d: payments made, %2$d: total payments */
-					__( 'Payment milestone reached: %1$d of %2$d payments completed (100%%). Split payment plan complete!', 'subscription' ),
-					$payments_made,
-					$max_payments
-				);
-				$activity_type = __( 'Payment Milestone - 100%', 'subscription' );
-				break;
-		}
-
-		// Add milestone note if applicable
-		if ( $milestone_note ) {
-			$comment_id = wp_insert_comment(
-				array(
-					'comment_author'  => 'Subscription for WooCommerce',
-					'comment_content' => $milestone_note,
-					'comment_post_ID' => $subscription_id,
-					'comment_type'    => 'order_note',
-				)
-			);
-			update_comment_meta( $comment_id, '_subscrpt_activity', $activity_type );
-			update_comment_meta( $comment_id, '_subscrpt_activity_type', 'split_payment' );
-
-			// Mark milestone as logged
-			update_post_meta( $subscription_id, $milestone_key, current_time( 'timestamp' ) );
 		}
 	}
 

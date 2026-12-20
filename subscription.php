@@ -1,10 +1,10 @@
 <?php
 /**
- * Plugin Name: Subscription & Recurring Payment for WooCommerce
+ * Plugin Name: Subscriptions for WooCommerce with Stripe Recurring Payments
  * Plugin URI: https://wpsubscription.co/
- * Description: WPSubscription allow WooCommerce to enables recurring payments, subscriptions, and auto-renewals for digital and physical products. Supports Stripe, PayPal, Paddle, and more.
+ * Description: WPSubscription allows WooCommerce to enable recurring payments, subscriptions, and auto-renewals for digital and physical products. Supports Stripe, PayPal, Paddle, and more.
  *
- * Version: 1.10.3
+ * Version: 2.6.3
  *
  * Author: ConversWP
  * Author URI: https://wpsubscription.co/
@@ -14,13 +14,10 @@
  *
  * Requires PHP: 7.4
  *
- * Requires at least: 6.0
- * Tested up to: 7.0
+ * Requires at least: 6.6
  *
  * WC requires at least: 6.0
- * WC tested up to: 10.3
- *
- * Requires Plugins: woocommerce
+ * WC tested up to: 11.4
  *
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -38,6 +35,12 @@ use SpringDevs\Subscription\Illuminate\Gateways\Paypal\Paypal_Blocks_Integration
 
 require_once __DIR__ . '/vendor/autoload.php';
 
+// Global helpers, loaded as early as composer's autoload "files" used to load them.
+// They are not autoload "files" because PHPUnit loads those before its bootstrap
+// can define ABSPATH, and both files exit without it.
+require_once __DIR__ . '/includes/functions.php';
+require_once __DIR__ . '/includes/Admin/AdminComponents.php';
+
 /**
  * Sdevs_Subscription class
  *
@@ -51,7 +54,7 @@ final class Sdevs_Subscription {
 	 *
 	 * @var string
 	 */
-	const VERSION = '1.10.3';
+	const VERSION = '2.6.3';
 
 	/**
 	 * Holds various class instances
@@ -174,6 +177,7 @@ final class Sdevs_Subscription {
 	public function includes() {
 		// Include functions file first to ensure global functions are available
 		require_once SUBSCRPT_INCLUDES . '/functions.php';
+		require_once SUBSCRPT_INCLUDES . '/Admin/AdminComponents.php';
 
 		if ( $this->is_request( 'admin' ) ) {
 			$this->container['admin'] = new SpringDevs\Subscription\Admin();
@@ -256,13 +260,20 @@ final class Sdevs_Subscription {
 	}
 
 	/**
-	 * Initialize plugin for localization
+	 * Initialize plugin for localization.
 	 *
-	 * Note: WordPress automatically loads translations for plugins hosted on WordPress.org
-	 * since version 4.6, so manual loading is not required.
+	 * A WordPress.org language pack in wp-content/languages/plugins/ wins when one
+	 * exists; the translations shipped in the plugin's own languages/ folder cover
+	 * the locales that have no pack yet.
+	 *
+	 * WordPress 6.8 and later find that folder on their own, from the Domain Path
+	 * header. 6.6 and 6.7, which this plugin still supports, only look in
+	 * wp-content/languages/plugins/, so without this call the bundled files never
+	 * load there.
 	 */
 	public function localization_setup() {
-		// WordPress auto-loads translations for plugins hosted on WordPress.org since v4.6.
+		// phpcs:ignore PluginCheck.CodeAnalysis.DiscouragedFunctions.load_plugin_textdomainFound -- Loads the bundled languages/ folder on WordPress 6.6 and 6.7, which do not read the Domain Path header.
+		load_plugin_textdomain( 'subscription', false, dirname( plugin_basename( __FILE__ ) ) . '/languages/' );
 	}
 
 	/**
@@ -292,6 +303,8 @@ final class Sdevs_Subscription {
 	}
 } // Sdevs_Wc_Subscription
 
+// phpcs:disable Universal.Files.SeparateFunctionsFromOO.Mixed -- Bootstrap file: these global functions must live beside the main class so they load before the autoloaded code runs.
+
 // Add Paypal Gateway Blocks.
 if ( ! function_exists( 'subscrpt_register_paypal_block' ) ) {
 	/**
@@ -315,8 +328,7 @@ if ( ! function_exists( 'subscrpt_register_paypal_block' ) ) {
 	// Register PayPal integration only if WordPress functions are available
 	if ( function_exists( 'get_option' ) ) {
 		// Is PayPal integration enabled?
-		$is_paypal_integration_enabled = 'on' === get_option( 'wp_subs_paypal_integration_enabled', 'off' );
-		if ( $is_paypal_integration_enabled ) {
+		if ( 'on' === get_option( 'wp_subs_paypal_integration_enabled', 'off' ) ) {
 			add_action( 'woocommerce_blocks_loaded', 'subscrpt_register_paypal_block' );
 		}
 	}
@@ -327,9 +339,11 @@ if ( ! function_exists( 'subscrpt_register_paypal_block' ) ) {
  *
  * @return Sdevs_Subscription|bool
  */
-function sdevs_subscription() {
+function sdevs_subscription() { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedFunctionFound -- Public function kept for backward compatibility.
 	return Sdevs_Subscription::init();
 }
+
+// phpcs:enable Universal.Files.SeparateFunctionsFromOO.Mixed
 
 /**
  *  Kick-off the plugin
